@@ -5,8 +5,9 @@ immutable audit logs, and SEC XBRL ground-truth verification.
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
 from fastapi.responses import JSONResponse
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, has_min_role
 from app.database import AuditRepository, AuditLogRepository
+from app.models.audit import FilingAudit
 from app.models.user import User
 from app.schemas.audit import (
     AuditCreate,
@@ -20,6 +21,38 @@ from app.services.audit_service import execute_audit, process_pdf_document_audit
 from app.services.xbrl_service import reconcile_metrics_with_xbrl
 
 router = APIRouter(prefix="/audit", tags=["Filing Audit"])
+
+# Role required to read or review another user's filing.
+PRIVILEGED_REVIEW_ROLE = "senior_auditor"
+
+
+def _is_privileged_reviewer(user: User) -> bool:
+    """Senior auditors and administrators may work across owners."""
+    return has_min_role(user, PRIVILEGED_REVIEW_ROLE)
+
+
+def _get_audit_or_404(audit_id: int) -> FilingAudit:
+    audit = AuditRepository.get_audit(audit_id)
+    if not audit:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Audit with ID {audit_id} not found.",
+        )
+    return audit
+
+
+def _require_audit_access(audit: FilingAudit, user: User) -> None:
+    """
+    Enforces per-filing ownership.
+
+    The owner always has access. Senior auditors and administrators have
+    cross-owner access for review. Every other authenticated user is denied.
+    """
+    if audit.user_id != user.id and not _is_privileged_reviewer(user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this audit.",
+        )
 
 
 @router.post("/create", response_model=AuditResponse, status_code=status.HTTP_201_CREATED)
@@ -84,7 +117,7 @@ def get_sample_audit(current_user: User = Depends(get_current_user)):
     """
     Returns an active sample audit for AAPL 2023.
     """
-    history = AuditRepository.list_history(limit=1)
+    history = AuditRepository.list_history(limit=1, user_id=current_user.id)
     if history:
         return AuditResponse(**history[0].to_dict())
 
@@ -102,10 +135,13 @@ def get_audit_history(current_user: User = Depends(get_current_user)):
     """
     Lists past filings audited and their human review status.
 
-    Declared before the dynamic ``/{audit_id}`` route so that "history" is not
-    parsed as an integer audit identifier.
+    Regular auditors only see their own filings. Senior auditors and
+    administrators see the whole review queue. Declared before the dynamic
+    ``/{audit_id}`` route so that "history" is not parsed as an integer audit
+    identifier.
     """
-    audits = AuditRepository.list_history(limit=50)
+    user_filter = None if _is_privileged_reviewer(current_user) else current_user.id
+    audits = AuditRepository.list_history(limit=50, user_id=user_filter)
     return [AuditResponse(**a.to_dict()) for a in audits]
 
 
@@ -114,12 +150,8 @@ def get_audit(audit_id: int, current_user: User = Depends(get_current_user)):
     """
     Retrieves an audit and its extracted metrics by ID.
     """
-    audit = AuditRepository.get_audit(audit_id)
-    if not audit:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Audit with ID {audit_id} not found.",
-        )
+    audit = _get_audit_or_404(audit_id)
+    _require_audit_access(audit, current_user)
     return AuditResponse(**audit.to_dict())
 
 
@@ -128,12 +160,8 @@ def get_audit_logs(audit_id: int, current_user: User = Depends(get_current_user)
     """
     Returns the immutable append-only audit trail logs for this filing.
     """
-    audit = AuditRepository.get_audit(audit_id)
-    if not audit:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Audit with ID {audit_id} not found.",
-        )
+    audit = _get_audit_or_404(audit_id)
+    _require_audit_access(audit, current_user)
     logs = AuditLogRepository.get_logs_for_audit(audit_id)
     return [AuditLogResponse(**l.to_dict()) for l in logs]
 
@@ -143,12 +171,8 @@ def get_xbrl_reconciliation(audit_id: int, current_user: User = Depends(get_curr
     """
     Returns ground-truth reconciliation comparing extracted metrics against official SEC XBRL facts.
     """
-    audit = AuditRepository.get_audit(audit_id)
-    if not audit:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Audit with ID {audit_id} not found.",
-        )
+    audit = _get_audit_or_404(audit_id)
+    _require_audit_access(audit, current_user)
     metrics_dicts = [m.to_dict() for m in audit.metrics]
     report = reconcile_metrics_with_xbrl(metrics_dicts, audit.ticker, audit.year)
     return XBRLReconciliationResponse(**report)
@@ -163,12 +187,19 @@ def submit_human_review(
     """
     Submits human auditor decisions (APPROVE, EDIT, REJECT), updates the audit state in SQLite,
     and appends immutable records to the audit trail.
+
+    Owners may review their own filings. Reviewing another user's filing is a
+    privileged operation reserved for senior auditors and administrators.
     """
-    existing = AuditRepository.get_audit(audit_id)
-    if not existing:
+    existing = _get_audit_or_404(audit_id)
+
+    if existing.user_id != current_user.id and not _is_privileged_reviewer(current_user):
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Audit with ID {audit_id} not found.",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Only a senior auditor or administrator can review another "
+                "user's audit."
+            ),
         )
 
     status_map = {

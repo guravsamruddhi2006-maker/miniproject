@@ -479,7 +479,7 @@ class AuditRepository:
             return None
 
         user = UserRepository.get_by_id(reviewer_id)
-        reviewer_email = user.email if user else "auditor@demo.com"
+        reviewer_email = user.email if user else f"user:{reviewer_id}"
 
         metric_dict = {m.name: m for m in existing.metrics}
         conn = get_db_connection()
@@ -563,10 +563,23 @@ class AuditRepository:
         return AuditRepository.get_audit(audit_id)
 
     @staticmethod
-    def list_history(limit: int = 50) -> List[FilingAudit]:
+    def list_history(limit: int = 50, user_id: Optional[int] = None) -> List[FilingAudit]:
+        """
+        Returns recent audits, newest first.
+
+        When ``user_id`` is provided the result is restricted to that owner.
+        Passing ``None`` returns the global review queue and is reserved for
+        privileged callers (senior auditors/administrators).
+        """
         conn = get_db_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT id FROM filing_audits ORDER BY id DESC LIMIT ?", (limit,))
+        if user_id is None:
+            cursor.execute("SELECT id FROM filing_audits ORDER BY id DESC LIMIT ?", (limit,))
+        else:
+            cursor.execute(
+                "SELECT id FROM filing_audits WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                (user_id, limit),
+            )
         ids = [row["id"] for row in cursor.fetchall()]
         conn.close()
 
