@@ -21,12 +21,43 @@ UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
+def _resolve_equity(
+    metric_map: Dict[str, Dict[str, Any]],
+    liabilities_metric: Dict[str, Any],
+    metrics: List[Dict[str, Any]],
+) -> Optional[float]:
+    """
+    Resolves the company's equity for the balance-sheet identity check.
+
+    Preference order:
+    1. A dedicated ``Shareholders' Equity`` metric.
+    2. An ``equity`` hint attached to the Total Liabilities metric.
+    3. An ``equity`` hint attached to any other metric for the same filing.
+
+    Returns ``None`` when the filing carries no equity data. Callers must not
+    fall back to a global constant, because that would apply one company's
+    balance sheet to another company's filing.
+    """
+    equity_metric = metric_map.get("Shareholders' Equity")
+    if equity_metric is not None and equity_metric.get("value") is not None:
+        return float(equity_metric["value"])
+
+    if liabilities_metric.get("equity") is not None:
+        return float(liabilities_metric["equity"])
+
+    for candidate in metrics:
+        if candidate.get("equity") is not None:
+            return float(candidate["equity"])
+
+    return None
+
+
 def run_validation_checks(metrics: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], bool, float]:
     """
     Validates extracted metrics against:
     1. Confidence Score Threshold (< 0.85 flags item)
-    2. Accounting balance identity: Assets == Liabilities + Equity
-    3. Year-over-Year variance anomalies (> 30% flags item)
+    2. Year-over-Year variance anomalies (> 30% flags item)
+    3. Accounting balance identity: Assets == Liabilities + Equity
     """
     requires_human_review = False
     total_confidence = 0.0
@@ -48,27 +79,36 @@ def run_validation_checks(metrics: List[Dict[str, Any]]) -> Tuple[List[Dict[str,
             requires_human_review = True
 
         # 2. Year-over-Year Anomaly Rule
-        if "prior_year_value" in metric_copy:
-            prior = metric_copy["prior_year_value"]
+        prior = metric_copy.get("prior_year_value")
+        if prior is not None:
             curr = metric_copy["value"]
-            pct_change = abs((curr - prior) / prior) * 100
-            if pct_change > 30:
-                notes.append(f"YoY variance of {pct_change:.1f}% exceeds 30% volatility threshold.")
-                status = MetricStatus.FLAGGED.value
-                requires_human_review = True
-
-        # 3. Accounting Balance Sheet Rule (Checked on Total Liabilities or Total Assets)
-        if metric_copy["name"] == "Total Liabilities":
-            assets_metric = metric_map.get("Total Assets")
-            equity = metric_copy.get("equity", 62146000000.0)
-            if assets_metric:
-                total_assets = assets_metric["value"]
-                calc_assets = metric_copy["value"] + equity
-                diff_pct = abs(total_assets - calc_assets) / total_assets
-                if diff_pct > 0.05:
+            if prior == 0:
+                notes.append("YoY variance could not be computed because the prior-year value is zero.")
+            else:
+                pct_change = abs((curr - prior) / prior) * 100
+                if pct_change > 30:
+                    notes.append(f"YoY variance of {pct_change:.1f}% exceeds 30% volatility threshold.")
                     status = MetricStatus.FLAGGED.value
-                    notes.append("Balance Sheet Imbalance: Assets != Liabilities + Equity (variance > 5%).")
                     requires_human_review = True
+
+        # 3. Accounting Balance Sheet Rule (Assets == Liabilities + Equity)
+        if metric_copy.get("name") == "Total Liabilities":
+            assets_metric = metric_map.get("Total Assets")
+            equity = _resolve_equity(metric_map, metric_copy, metrics)
+
+            if assets_metric is not None and equity is not None:
+                total_assets = assets_metric.get("value")
+                if total_assets:
+                    calc_assets = metric_copy["value"] + equity
+                    diff_pct = abs(total_assets - calc_assets) / total_assets
+                    if diff_pct > 0.05:
+                        status = MetricStatus.FLAGGED.value
+                        notes.append("Balance Sheet Imbalance: Assets != Liabilities + Equity (variance > 5%).")
+                        requires_human_review = True
+            elif assets_metric is not None:
+                # Never substitute another company's equity figure. Surface the
+                # missing data instead of inventing a value.
+                notes.append("Balance Sheet identity not verified: equity data is unavailable.")
 
         metric_copy["status"] = status
         metric_copy["validation_notes"] = " ".join(notes) if notes else None

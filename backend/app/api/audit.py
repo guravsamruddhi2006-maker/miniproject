@@ -97,6 +97,18 @@ def get_sample_audit(current_user: User = Depends(get_current_user)):
     return AuditResponse(**sample.to_dict())
 
 
+@router.get("/history", response_model=List[AuditResponse])
+def get_audit_history(current_user: User = Depends(get_current_user)):
+    """
+    Lists past filings audited and their human review status.
+
+    Declared before the dynamic ``/{audit_id}`` route so that "history" is not
+    parsed as an integer audit identifier.
+    """
+    audits = AuditRepository.list_history(limit=50)
+    return [AuditResponse(**a.to_dict()) for a in audits]
+
+
 @router.get("/{audit_id}", response_model=AuditResponse)
 def get_audit(audit_id: int, current_user: User = Depends(get_current_user)):
     """
@@ -176,12 +188,3 @@ def submit_human_review(
     )
 
     return AuditResponse(**updated_audit.to_dict())
-
-
-@router.get("/history", response_model=List[AuditResponse])
-def get_audit_history(current_user: User = Depends(get_current_user)):
-    """
-    Lists past filings audited and their human review status.
-    """
-    audits = AuditRepository.list_history(limit=50)
-    return [AuditResponse(**a.to_dict()) for a in audits]

@@ -14,24 +14,26 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=Fals
 def get_current_user(token: str = Depends(oauth2_scheme)) -> User:
     """
     Decodes the JWT token and fetches the User from SQLite.
-    Falls back to a demo auditor if no token is passed (convenience during local testing).
-    """
-    if token:
-        payload = decode_access_token(token)
-        if payload and "sub" in payload:
-            email = payload["sub"]
-            user = UserRepository.get_by_email(email)
-            if user:
-                return user
 
-    # Fallback to demo user if available, or create on the fly
-    demo_user = UserRepository.get_by_email("auditor@demo.com")
-    if not demo_user:
-        from app.core.security import hash_password
-        demo_user = UserRepository.create(
-            email="auditor@demo.com",
-            hashed_password=hash_password("password123"),
-            full_name="Demo Lead Auditor",
-            role="auditor",
-        )
-    return demo_user
+    Requests without a token, with an invalid/expired token, or whose account
+    no longer exists are rejected. There is intentionally no anonymous or demo
+    fallback: every protected endpoint must be backed by a real signed-in user.
+    """
+    credentials_error = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+    if not token:
+        raise credentials_error
+
+    payload = decode_access_token(token)
+    if not payload or "sub" not in payload:
+        raise credentials_error
+
+    user = UserRepository.get_by_email(payload["sub"])
+    if not user:
+        raise credentials_error
+
+    return user
