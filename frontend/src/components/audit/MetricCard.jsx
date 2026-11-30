@@ -82,13 +82,15 @@ export default function MetricCard({ metric, onEdit }) {
             <div className="text-[11px] text-slate-400 uppercase font-medium">{metric.unit}</div>
           </div>
 
-          <button
-            onClick={() => onEdit(metric)}
-            className="inline-flex items-center space-x-1 text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-brand-50 hover:border-brand-300 hover:text-brand-600 transition-colors shadow-2xs"
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-            <span>Modify</span>
-          </button>
+          {onEdit && (
+            <button
+              onClick={() => onEdit(metric)}
+              className="inline-flex items-center space-x-1 text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-brand-50 hover:border-brand-300 hover:text-brand-600 transition-colors shadow-2xs"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>Modify</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

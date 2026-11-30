@@ -1,34 +1,119 @@
 /**
- * Centralized API client for Financial Filing Auditor backend.
- * Automatically injects the JWT token from localStorage.
+ * Centralized API client for the Financial Filing Auditor backend.
+ *
+ * The base URL is configurable at build time with `VITE_API_BASE_URL`. The
+ * default (`/api`) is served by the Vite dev proxy in development and by the
+ * same origin in production.
+ *
+ * The client automatically injects the JWT from localStorage and emits a
+ * global unauthorized event when the backend rejects the token, so the auth
+ * context can clear the stale session.
  */
-const API_BASE_URL = 'http://localhost:8000/api'
 
-async function request(endpoint, options = {}) {
-  const token = localStorage.getItem('token')
+export const AUTH_UNAUTHORIZED_EVENT = 'financial-auditor:unauthorized'
+
+const env = import.meta.env || {}
+const API_BASE_URL = (env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '')
+
+function buildErrorMessage(payload, fallback) {
+  const detail = payload?.detail
+
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail
+  }
+
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (typeof item === 'string') return item
+        const location = Array.isArray(item?.loc)
+          ? item.loc.filter((part) => part !== 'body').join('.')
+          : ''
+        const message = item?.msg || JSON.stringify(item)
+        return location ? `${location}: ${message}` : message
+      })
+      .filter(Boolean)
+
+    if (messages.length > 0) {
+      return messages.join('; ')
+    }
+  }
+
+  if (detail && typeof detail === 'object') {
+    return JSON.stringify(detail)
+  }
+
+  return fallback
+}
+
+function handleUnauthorized() {
+  if (typeof window === 'undefined') return
+  window.localStorage.removeItem('token')
+  window.dispatchEvent(new Event(AUTH_UNAUTHORIZED_EVENT))
+}
+
+export async function request(endpoint, options = {}) {
+  const token =
+    typeof window !== 'undefined' ? window.localStorage.getItem('token') : null
+
   const headers = {
     ...(options.isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...options.headers,
   }
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    ...options,
-    headers,
-  })
-
-  if (!response.ok) {
-    let errorDetail = 'API request failed'
-    try {
-      const err = await response.json()
-      errorDetail = err.detail || JSON.stringify(err)
-    } catch {
-      errorDetail = response.statusText
-    }
-    throw new Error(errorDetail)
+  let response
+  try {
+    response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      ...options,
+      headers,
+    })
+  } catch {
+    throw new Error(
+      'Unable to reach the server. Please check your connection and try again.',
+    )
   }
 
-  return response.json()
+  if (response.status === 401) {
+    handleUnauthorized()
+  }
+
+  if (!response.ok) {
+    let payload = null
+    try {
+      payload = await response.json()
+    } catch {
+      // Response had no JSON body; fall back to the HTTP status text.
+    }
+
+    throw new Error(
+      buildErrorMessage(
+        payload,
+        response.statusText || `Request failed with status ${response.status}`,
+      ),
+    )
+  }
+
+  // No-content responses (for example future DELETE endpoints).
+  if (response.status === 204) {
+    return null
+  }
+
+  const contentLength = response.headers?.get?.('content-length')
+  if (contentLength === '0') {
+    return null
+  }
+
+  const text = await response.text()
+  if (!text) {
+    return null
+  }
+
+  try {
+    return JSON.parse(text)
+  } catch {
+    return text
+  }
 }
 
 export const api = {
@@ -38,10 +123,10 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ email, password }),
       }),
-    register: (email, password, full_name, role = 'auditor') =>
+    register: (email, password, full_name) =>
       request('/auth/register', {
         method: 'POST',
-        body: JSON.stringify({ email, password, full_name, role }),
+        body: JSON.stringify({ email, password, full_name }),
       }),
     me: () => request('/auth/me'),
   },

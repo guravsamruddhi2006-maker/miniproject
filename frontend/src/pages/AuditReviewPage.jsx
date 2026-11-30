@@ -5,7 +5,6 @@ import {
   XCircle,
   ShieldAlert,
   CheckCircle2,
-  RotateCcw,
   Loader2,
   ArrowLeft,
   AlertCircle,
@@ -17,6 +16,7 @@ import {
 import { api } from '../services/api'
 import MetricCard from '../components/audit/MetricCard'
 import ReviewModal from '../components/audit/ReviewModal'
+import { buildApprovePayload, buildRejectPayload } from '../utils/review'
 
 export default function AuditReviewPage() {
   const [searchParams] = useSearchParams()
@@ -80,28 +80,21 @@ export default function AuditReviewPage() {
   }
 
   const handleApprove = async () => {
-    if (!audit) return
+    if (!audit || submitting) return
     setSubmitting(true)
     setError('')
+    setSuccessMsg('')
     try {
-      const updates = metrics.map((m) => ({
-        metric_name: m.name,
-        decision: m.status === 'MANUALLY_EDITED' ? 'EDIT' : 'APPROVE',
-        corrected_value: m.value,
-        reviewer_notes: m.validation_notes || 'Verified by human reviewer',
-      }))
-
-      const payload = {
-        overall_decision: 'APPROVE',
-        metric_updates: updates,
-        comments: reviewerComments || 'All metrics confirmed and reconciled against filing.',
-      }
-
-      const updated = await api.audit.submitReview(audit.id, payload)
+      const updated = await api.audit.submitReview(
+        audit.id,
+        buildApprovePayload(metrics, reviewerComments),
+      )
       setAudit(updated)
       setMetrics(updated.metrics || [])
       setLogs(updated.logs || [])
-      setSuccessMsg('Audit approved successfully! Changes recorded in the append-only audit log.')
+      setSuccessMsg(
+        'Audit approved successfully! Changes recorded in the append-only audit log.',
+      )
     } catch (err) {
       setError(err.message || 'Failed to submit review.')
     } finally {
@@ -110,16 +103,15 @@ export default function AuditReviewPage() {
   }
 
   const handleReject = async () => {
-    if (!audit) return
+    if (!audit || submitting) return
     setSubmitting(true)
     setError('')
+    setSuccessMsg('')
     try {
-      const payload = {
-        overall_decision: 'REJECT',
-        metric_updates: [],
-        comments: reviewerComments || 'Filing rejected due to discrepancies.',
-      }
-      const updated = await api.audit.submitReview(audit.id, payload)
+      const updated = await api.audit.submitReview(
+        audit.id,
+        buildRejectPayload(reviewerComments),
+      )
       setAudit(updated)
       setMetrics(updated.metrics || [])
       setLogs(updated.logs || [])
@@ -250,6 +242,16 @@ export default function AuditReviewPage() {
         </div>
       )}
 
+      {error && audit && (
+        <div className="p-4 bg-red-50 border border-red-200 rounded-xl flex items-start space-x-3 text-red-900 shadow-xs">
+          <AlertCircle className="w-5 h-5 text-red-600 mt-0.5 shrink-0" />
+          <div className="text-sm">
+            <p className="font-bold">Action could not be completed</p>
+            <p className="text-red-800 mt-0.5">{error}</p>
+          </div>
+        </div>
+      )}
+
       {audit?.status === 'PENDING_REVIEW' && flaggedCount > 0 && (
         <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl flex items-start space-x-3 text-amber-900 shadow-xs">
           <ShieldAlert className="w-5 h-5 text-amber-600 mt-0.5 shrink-0" />
@@ -303,12 +305,18 @@ export default function AuditReviewPage() {
 
       {viewTab === 'metrics' && (
         <div className="space-y-4">
+          {metrics.length === 0 && (
+            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+              No financial metrics were extracted for this filing.
+            </div>
+          )}
+
           <div className="space-y-3">
             {metrics.map((metric, idx) => (
               <MetricCard
                 key={idx}
                 metric={metric}
-                onEdit={handleEditClick}
+                onEdit={isApproved || isRejected ? undefined : handleEditClick}
               />
             ))}
           </div>
@@ -357,6 +365,16 @@ export default function AuditReviewPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 bg-white font-mono text-xs">
+              {(!xbrlReport?.items || xbrlReport.items.length === 0) && (
+                <tr>
+                  <td
+                    colSpan={5}
+                    className="px-6 py-8 text-center font-sans text-slate-500"
+                  >
+                    No SEC XBRL facts are available for this filing yet.
+                  </td>
+                </tr>
+              )}
               {xbrlReport?.items?.map((item, idx) => (
                 <tr key={idx} className="hover:bg-slate-50">
                   <td className="px-6 py-3.5 font-sans font-semibold text-slate-900">{item.metric_name}</td>
@@ -399,6 +417,11 @@ export default function AuditReviewPage() {
           </div>
 
           <div className="divide-y divide-slate-200">
+            {logs.length === 0 && (
+              <div className="p-8 text-center text-sm text-slate-500">
+                No audit-trail entries have been recorded yet.
+              </div>
+            )}
             {logs.map((log) => (
               <div key={log.id} className="p-4 sm:p-5 hover:bg-slate-50/50 transition-colors">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">

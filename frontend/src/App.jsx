@@ -15,10 +15,10 @@ function AppLayout({ children }) {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50">
       <Navbar />
-      <div className="flex flex-1">
+      <div className="flex flex-1 flex-col md:flex-row">
         <Sidebar />
-        <main className="flex-1 p-6 md:p-8 overflow-y-auto max-w-7xl">
-          {children}
+        <main className="flex-1 min-w-0 w-full p-4 sm:p-6 md:p-8 overflow-y-auto">
+          <div className="max-w-7xl mx-auto w-full">{children}</div>
         </main>
       </div>
     </div>
