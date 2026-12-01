@@ -27,7 +27,14 @@ class ExtractedMetric(BaseModel):
     id: Optional[int] = None
     name: str = Field(..., description="e.g. Total Revenue, Net Income, Total Assets")
     value: float = Field(..., description="Numerical value parsed from the filing")
+    original_value: Optional[float] = Field(
+        default=None,
+        description="Value first extracted from the filing, preserved after human correction",
+    )
     unit: str = Field(default="USD", description="Currency or unit")
+    period: Optional[str] = Field(
+        default=None, description="Reporting period, e.g. FY2023 or September 30, 2023"
+    )
     confidence_score: float = Field(
         ..., ge=0.0, le=1.0, description="AI confidence score between 0.0 and 1.0"
     )
@@ -94,18 +101,28 @@ class XBRLReconciliationItem(BaseModel):
     metric_name: str
     extracted_value: float
     xbrl_value: Optional[float] = None
-    difference: float = 0.0
-    percentage_diff: float = 0.0
+    difference: Optional[float] = 0.0
+    percentage_diff: Optional[float] = 0.0
+    variance_percentage: Optional[float] = 0.0
     status: str
     verified: bool
+    unit: Optional[str] = "USD"
 
 
 class XBRLReconciliationResponse(BaseModel):
     ticker: str
     year: int
-    overall_accuracy_percentage: float
-    total_metrics_compared: int
+    overall_accuracy_percentage: Optional[float] = None
+    total_metrics_compared: int = 0
+    # Compatibility aliases for Phase 5 consumers.
+    matched_metrics_count: int = 0
     items: List[XBRLReconciliationItem] = Field(default_factory=list)
+    itemized_reconciliation: List[XBRLReconciliationItem] = Field(
+        default_factory=list
+    )
+    data_available: bool = False
+    source: str = "UNAVAILABLE"
+    unavailable_reason: Optional[str] = None
 
 
 class AuditResponse(BaseModel):
@@ -118,9 +135,11 @@ class AuditResponse(BaseModel):
     status: AuditStatus
     requires_human_review: bool
     confidence_overall: float
-    xbrl_accuracy: float = 95.0
+    xbrl_accuracy: Optional[float] = None
     document_id: Optional[int] = None
     document_filename: Optional[str] = None
+    document_page_count: Optional[int] = None
+    document_text_preview: Optional[str] = None
     metrics: List[ExtractedMetric] = Field(default_factory=list)
     logs: List[AuditLogResponse] = Field(default_factory=list)
     created_at: Optional[datetime] = None

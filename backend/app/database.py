@@ -49,6 +49,8 @@ def init_db():
         file_path TEXT NOT NULL,
         file_size INTEGER NOT NULL,
         mime_type TEXT DEFAULT 'application/pdf',
+        page_count INTEGER,
+        text_preview TEXT,
         uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
     """)
@@ -81,7 +83,9 @@ def init_db():
         audit_id INTEGER NOT NULL,
         name TEXT NOT NULL,
         value REAL NOT NULL,
+        original_value REAL,
         unit TEXT DEFAULT 'USD',
+        period TEXT,
         confidence_score REAL NOT NULL,
         source_snippet TEXT,
         status TEXT NOT NULL,
@@ -118,6 +122,17 @@ def init_db():
         cursor.execute("ALTER TABLE filing_audits ADD COLUMN document_id INTEGER")
     except Exception:
         pass
+    # Phase 4 additive migrations: preserve extracted values and document text.
+    for migration in (
+        "ALTER TABLE extracted_metrics ADD COLUMN original_value REAL",
+        "ALTER TABLE extracted_metrics ADD COLUMN period TEXT",
+        "ALTER TABLE documents ADD COLUMN page_count INTEGER",
+        "ALTER TABLE documents ADD COLUMN text_preview TEXT",
+    ):
+        try:
+            cursor.execute(migration)
+        except Exception:
+            pass
 
     conn.commit()
     conn.close()
@@ -186,15 +201,26 @@ class DocumentRepository:
         file_size: int,
         mime_type: str = "application/pdf",
         audit_id: Optional[int] = None,
+        page_count: Optional[int] = None,
+        text_preview: Optional[str] = None,
     ) -> DocumentModel:
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute(
             """
-            INSERT INTO documents (filename, file_path, file_size, mime_type, audit_id)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO documents
+            (filename, file_path, file_size, mime_type, audit_id, page_count, text_preview)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (filename, file_path, file_size, mime_type, audit_id),
+            (
+                filename,
+                file_path,
+                file_size,
+                mime_type,
+                audit_id,
+                page_count,
+                text_preview,
+            ),
         )
         doc_id = cursor.lastrowid
         conn.commit()
@@ -206,7 +232,18 @@ class DocumentRepository:
             file_size=file_size,
             mime_type=mime_type,
             audit_id=audit_id,
+            page_count=page_count,
+            text_preview=text_preview,
         )
+
+    @staticmethod
+    def delete_document(doc_id: int) -> None:
+        """Removes a document row when processing fails before an audit exists."""
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+        conn.commit()
+        conn.close()
 
     @staticmethod
     def get_document(doc_id: int) -> Optional[DocumentModel]:
@@ -225,6 +262,8 @@ class DocumentRepository:
             mime_type=row["mime_type"],
             audit_id=row["audit_id"],
             uploaded_at=datetime.fromisoformat(row["uploaded_at"]) if isinstance(row["uploaded_at"], str) else row["uploaded_at"],
+            page_count=row["page_count"] if "page_count" in row.keys() else None,
+            text_preview=row["text_preview"] if "text_preview" in row.keys() else None,
         )
 
 
@@ -329,7 +368,7 @@ class AuditRepository:
         confidence_overall: float,
         metrics: List[dict],
         document_id: Optional[int] = None,
-        xbrl_accuracy: float = 95.0,
+        xbrl_accuracy: Optional[float] = None,
     ) -> FilingAudit:
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -345,17 +384,23 @@ class AuditRepository:
 
         created_metrics = []
         for m in metrics:
+            original_value = m.get("original_value")
+            if original_value is None:
+                original_value = m["value"]
             cursor.execute(
                 """
-                INSERT INTO extracted_metrics 
-                (audit_id, name, value, unit, confidence_score, source_snippet, status, validation_notes)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO extracted_metrics
+                (audit_id, name, value, original_value, unit, period,
+                 confidence_score, source_snippet, status, validation_notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     audit_id,
                     m["name"],
                     m["value"],
+                    original_value,
                     m.get("unit", "USD"),
+                    m.get("period"),
                     m["confidence_score"],
                     m.get("source_snippet"),
                     m.get("status", MetricStatus.AUTO_VERIFIED.value),
@@ -369,7 +414,9 @@ class AuditRepository:
                     audit_id=audit_id,
                     name=m["name"],
                     value=m["value"],
+                    original_value=original_value,
                     unit=m.get("unit", "USD"),
+                    period=m.get("period"),
                     confidence_score=m["confidence_score"],
                     source_snippet=m.get("source_snippet"),
                     status=m.get("status", MetricStatus.AUTO_VERIFIED.value),
@@ -389,6 +436,28 @@ class AuditRepository:
             conn=conn,
         )
 
+        document_filename = None
+        document_page_count = None
+        document_text_preview = None
+        if document_id:
+            cursor.execute(
+                "SELECT filename, page_count, text_preview FROM documents WHERE id = ?",
+                (document_id,),
+            )
+            doc_row = cursor.fetchone()
+            if doc_row:
+                document_filename = doc_row["filename"]
+                document_page_count = (
+                    doc_row["page_count"]
+                    if "page_count" in doc_row.keys()
+                    else None
+                )
+                document_text_preview = (
+                    doc_row["text_preview"]
+                    if "text_preview" in doc_row.keys()
+                    else None
+                )
+
         conn.commit()
         conn.close()
 
@@ -403,6 +472,9 @@ class AuditRepository:
             confidence_overall=confidence_overall,
             xbrl_accuracy=xbrl_accuracy,
             document_id=document_id,
+            document_filename=document_filename,
+            document_page_count=document_page_count,
+            document_text_preview=document_text_preview,
         )
         audit.metrics = created_metrics
         audit.logs = AuditLogRepository.get_logs_for_audit(audit_id)
@@ -422,16 +494,36 @@ class AuditRepository:
         metric_rows = cursor.fetchall()
 
         doc_filename = None
+        doc_page_count = None
+        doc_text_preview = None
         doc_id = audit_row["document_id"] if "document_id" in audit_row.keys() else None
         if doc_id:
-            cursor.execute("SELECT filename FROM documents WHERE id = ?", (doc_id,))
+            cursor.execute(
+                "SELECT filename, page_count, text_preview FROM documents WHERE id = ?",
+                (doc_id,),
+            )
             doc_row = cursor.fetchone()
             if doc_row:
                 doc_filename = doc_row["filename"]
+                doc_page_count = (
+                    doc_row["page_count"]
+                    if "page_count" in doc_row.keys()
+                    else None
+                )
+                doc_text_preview = (
+                    doc_row["text_preview"]
+                    if "text_preview" in doc_row.keys()
+                    else None
+                )
 
         conn.close()
 
-        xbrl_acc = float(audit_row["xbrl_accuracy"]) if "xbrl_accuracy" in audit_row.keys() and audit_row["xbrl_accuracy"] is not None else 95.0
+        xbrl_acc = None
+        if (
+            "xbrl_accuracy" in audit_row.keys()
+            and audit_row["xbrl_accuracy"] is not None
+        ):
+            xbrl_acc = float(audit_row["xbrl_accuracy"])
 
         audit = FilingAudit(
             id=audit_row["id"],
@@ -445,6 +537,8 @@ class AuditRepository:
             xbrl_accuracy=xbrl_acc,
             document_id=doc_id,
             document_filename=doc_filename,
+            document_page_count=doc_page_count,
+            document_text_preview=doc_text_preview,
             created_at=datetime.fromisoformat(audit_row["created_at"]) if isinstance(audit_row["created_at"], str) else audit_row["created_at"],
             reviewed_at=datetime.fromisoformat(audit_row["reviewed_at"]) if audit_row["reviewed_at"] else None,
             reviewer_id=audit_row["reviewer_id"],
@@ -456,7 +550,14 @@ class AuditRepository:
                     audit_id=r["audit_id"],
                     name=r["name"],
                     value=float(r["value"]),
+                    original_value=(
+                        float(r["original_value"])
+                        if "original_value" in r.keys()
+                        and r["original_value"] is not None
+                        else None
+                    ),
                     unit=r["unit"],
+                    period=r["period"] if "period" in r.keys() else None,
                     confidence_score=float(r["confidence_score"]),
                     source_snippet=r["source_snippet"],
                     status=r["status"],
@@ -502,13 +603,26 @@ class AuditRepository:
             orig_m = metric_dict.get(name)
 
             if corrected is not None and orig_m:
+                # Preserve the originally extracted value the first time a
+                # reviewer changes a metric. Later corrections keep the same
+                # original so the filing evidence stays traceable.
                 cursor.execute(
                     """
-                    UPDATE extracted_metrics 
-                    SET value = ?, status = ?, validation_notes = ?
+                    UPDATE extracted_metrics
+                    SET value = ?,
+                        status = ?,
+                        validation_notes = ?,
+                        original_value = COALESCE(original_value, ?)
                     WHERE audit_id = ? AND name = ?
                     """,
-                    (corrected, MetricStatus.MANUALLY_EDITED.value, notes, audit_id, name),
+                    (
+                        corrected,
+                        MetricStatus.MANUALLY_EDITED.value,
+                        notes,
+                        orig_m.value,
+                        audit_id,
+                        name,
+                    ),
                 )
                 AuditLogRepository.append_log(
                     audit_id=audit_id,
@@ -543,6 +657,20 @@ class AuditRepository:
                     reviewer_id=reviewer_id,
                     reviewer_email=reviewer_email,
                     comments="Metric verified against filing evidence.",
+                    conn=conn,
+                )
+            elif update.get("decision") == "REJECT" and orig_m:
+                AuditLogRepository.append_log(
+                    audit_id=audit_id,
+                    action="METRIC_REJECTED",
+                    metric_name=name,
+                    previous_value=orig_m.value,
+                    new_value=orig_m.value,
+                    previous_status=orig_m.status,
+                    new_status=MetricStatus.FLAGGED.value,
+                    reviewer_id=reviewer_id,
+                    reviewer_email=reviewer_email,
+                    comments=notes or f"Metric rejected during human review: {name}",
                     conn=conn,
                 )
 

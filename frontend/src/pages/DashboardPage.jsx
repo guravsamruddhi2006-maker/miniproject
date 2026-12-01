@@ -192,7 +192,10 @@ export default function DashboardPage() {
                         </span>
                         <span>•</span>
                         <span className="text-emerald-700 font-medium">
-                          XBRL Match: {item.xbrl_accuracy}%
+                          XBRL Match:{' '}
+                          {typeof item.xbrl_accuracy === 'number'
+                            ? `${item.xbrl_accuracy}%`
+                            : 'N/A'}
                         </span>
                         <span>•</span>
                         <span>Status: {item.status}</span>

@@ -27,6 +27,9 @@ const pendingAudit = {
   confidence_overall: 0.9,
   xbrl_accuracy: 98,
   document_filename: 'aapl-10k.pdf',
+  document_page_count: 12,
+  document_text_preview:
+    'Total net sales were $383,285 million for fiscal 2023.',
   metrics: [
     {
       id: 1,
@@ -156,5 +159,56 @@ describe('AuditReviewPage', () => {
     expect(
       screen.getByText('You do not have permission to access this audit.'),
     ).toBeInTheDocument()
+  })
+
+  it('shows the extracted document page count and text preview', async () => {
+    renderReviewPage()
+
+    expect(await screen.findByText('aapl-10k.pdf')).toBeInTheDocument()
+    expect(screen.getByText('12 page(s)')).toBeInTheDocument()
+    expect(
+      screen.getAllByText(/Total net sales were \$383,285 million/).length,
+    ).toBeGreaterThanOrEqual(2)
+  })
+
+  it('renders unavailable XBRL data as N/A instead of inventing accuracy', async () => {
+    const unavailableReport = {
+      overall_accuracy_percentage: null,
+      total_metrics_compared: 0,
+      matched_metrics_count: 0,
+      items: [
+        {
+          metric_name: 'Total Revenue',
+          extracted_value: 383_285_000_000,
+          xbrl_value: null,
+          difference: null,
+          percentage_diff: null,
+          variance_percentage: null,
+          status: 'NO_XBRL_REFERENCE',
+          verified: false,
+          unit: 'USD',
+        },
+      ],
+      itemized_reconciliation: [],
+      data_available: false,
+      source: 'UNAVAILABLE',
+      unavailable_reason: 'SEC EDGAR rate limit reached (HTTP 429).',
+    }
+    api.audit.getXbrlReconciliation.mockResolvedValue(unavailableReport)
+    const user = userEvent.setup()
+
+    renderReviewPage()
+    await screen.findByText(/Audit Review: AAPL/)
+
+    await user.click(
+      screen.getByRole('button', { name: /SEC XBRL Reconciliation/i }),
+    )
+
+    expect(await screen.findByText(/Overall Accuracy: N\/A/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/SEC EDGAR rate limit reached \(HTTP 429\)/),
+    ).toBeInTheDocument()
+    expect(screen.getByText('NO_XBRL_REFERENCE')).toBeInTheDocument()
+    expect(screen.getAllByText('N/A').length).toBeGreaterThanOrEqual(2)
   })
 })

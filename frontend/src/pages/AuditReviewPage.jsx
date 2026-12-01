@@ -18,6 +18,33 @@ import MetricCard from '../components/audit/MetricCard'
 import ReviewModal from '../components/audit/ReviewModal'
 import { buildApprovePayload, buildRejectPayload } from '../utils/review'
 
+const formatXbrlValue = (value, unit) => {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) {
+    return 'N/A'
+  }
+  const numeric = Number(value)
+  const isPerShare =
+    typeof unit === 'string' && unit.toLowerCase().includes('share')
+  if (isPerShare) return `$${numeric.toFixed(2)}`
+  if (Math.abs(numeric) >= 1e9) return `$${(numeric / 1e9).toFixed(2)}B`
+  if (Math.abs(numeric) >= 1e6) return `$${(numeric / 1e6).toFixed(2)}M`
+  return `$${numeric.toLocaleString()}`
+}
+
+const formatVariance = (value) => {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) {
+    return 'N/A'
+  }
+  return `${Number(value).toFixed(2)}%`
+}
+
+const formatAccuracy = (value) => {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) {
+    return 'N/A'
+  }
+  return `${value}%`
+}
+
 export default function AuditReviewPage() {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
@@ -154,6 +181,9 @@ export default function AuditReviewPage() {
   const flaggedCount = metrics.filter((m) => m.status === 'FLAGGED').length
   const isApproved = audit?.status === 'APPROVED' || audit?.status === 'COMPLETED'
   const isRejected = audit?.status === 'REJECTED'
+  const overallAccuracy = xbrlReport
+    ? xbrlReport.overall_accuracy_percentage
+    : audit?.xbrl_accuracy
 
   return (
     <div className="space-y-6">
@@ -190,7 +220,7 @@ export default function AuditReviewPage() {
             <span>•</span>
             <span className="flex items-center space-x-1 text-emerald-700 font-semibold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
               <Award className="w-3.5 h-3.5 text-emerald-600" />
-              <span>XBRL Ground-Truth Match: {audit?.xbrl_accuracy}%</span>
+              <span>XBRL Ground-Truth Match: {formatAccuracy(audit?.xbrl_accuracy)}</span>
             </span>
             {audit?.document_filename && (
               <>
@@ -249,6 +279,34 @@ export default function AuditReviewPage() {
             <p className="font-bold">Action could not be completed</p>
             <p className="text-red-800 mt-0.5">{error}</p>
           </div>
+        </div>
+      )}
+
+      {audit?.document_filename && (
+        <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+          <div className="px-5 py-3 flex flex-wrap items-center gap-x-4 gap-y-1 bg-slate-50 border-b border-slate-200">
+            <span className="flex items-center space-x-1.5 text-sm font-semibold text-slate-800">
+              <FileText className="w-4 h-4 text-brand-600" />
+              <span>{audit.document_filename}</span>
+            </span>
+            {audit.document_page_count !== null &&
+              audit.document_page_count !== undefined && (
+                <span className="text-xs text-slate-500">
+                  {audit.document_page_count} page(s)
+                </span>
+              )}
+            <span className="text-xs text-slate-400">Extracted from uploaded PDF</span>
+          </div>
+          {audit.document_text_preview && (
+            <details className="px-5 py-3">
+              <summary className="cursor-pointer text-xs font-semibold text-brand-700">
+                View extracted text preview
+              </summary>
+              <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-700">
+                {audit.document_text_preview}
+              </pre>
+            </details>
+          )}
         </div>
       )}
 
@@ -350,9 +408,17 @@ export default function AuditReviewPage() {
               </p>
             </div>
             <span className="text-sm font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
-              Overall Accuracy: {xbrlReport?.overall_accuracy_percentage || audit?.xbrl_accuracy}%
+              Overall Accuracy: {formatAccuracy(overallAccuracy)}
             </span>
           </div>
+
+          {xbrlReport?.data_available === false && (
+            <div className="px-6 py-3 bg-amber-50 border-b border-amber-200 text-xs text-amber-900">
+              <span className="font-semibold">SEC XBRL data unavailable.</span>{' '}
+              {xbrlReport?.unavailable_reason ||
+                'No reliable SEC company facts were found for this filing.'}
+            </div>
+          )}
 
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50 text-slate-500 font-semibold text-xs uppercase tracking-wider text-left">
@@ -379,13 +445,13 @@ export default function AuditReviewPage() {
                 <tr key={idx} className="hover:bg-slate-50">
                   <td className="px-6 py-3.5 font-sans font-semibold text-slate-900">{item.metric_name}</td>
                   <td className="px-6 py-3.5 text-slate-800 font-bold">
-                    ${(item.extracted_value / 1e9).toFixed(2)}B
+                    {formatXbrlValue(item.extracted_value, item.unit)}
                   </td>
                   <td className="px-6 py-3.5 text-slate-600">
-                    {item.xbrl_value ? `$${(item.xbrl_value / 1e9).toFixed(2)}B` : 'N/A'}
+                    {formatXbrlValue(item.xbrl_value, item.unit)}
                   </td>
                   <td className="px-6 py-3.5 text-slate-500 font-sans">
-                    {item.percentage_diff.toFixed(2)}%
+                    {formatVariance(item.percentage_diff)}
                   </td>
                   <td className="px-6 py-3.5 font-sans">
                     {item.verified ? (

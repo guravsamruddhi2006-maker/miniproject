@@ -16,9 +16,10 @@ export default function ReviewModal({ isOpen, metric, onClose, onSave }) {
 
   const handleSave = (e) => {
     e.preventDefault()
+    const parsed = Number.parseFloat(value)
     onSave({
       ...metric,
-      value: parseFloat(value) || metric.value,
+      value: Number.isNaN(parsed) ? metric.value : parsed,
       validation_notes: notes,
       status: 'MANUALLY_EDITED',
     })

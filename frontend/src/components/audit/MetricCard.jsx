@@ -3,11 +3,20 @@ import { AlertCircle, CheckCircle2, Edit3, FileText } from 'lucide-react'
 
 export default function MetricCard({ metric, onEdit }) {
   const formatValue = (val, unit) => {
-    if (val < 100) return `$${val.toFixed(2)}`
-    if (val >= 1e9) return `$${(val / 1e9).toFixed(2)} Billion`
-    if (val >= 1e6) return `$${(val / 1e6).toFixed(2)} Million`
-    return `${val.toLocaleString()} ${unit}`
+    if (val === null || val === undefined || Number.isNaN(Number(val))) return 'N/A'
+    const numeric = Number(val)
+    const isPerShare = typeof unit === 'string' && unit.includes('/share')
+    if (isPerShare) return `$${numeric.toFixed(2)}`
+    if (numeric < 100) return `$${numeric.toFixed(2)}`
+    if (Math.abs(numeric) >= 1e9) return `$${(numeric / 1e9).toFixed(2)} Billion`
+    if (Math.abs(numeric) >= 1e6) return `$${(numeric / 1e6).toFixed(2)} Million`
+    return `$${numeric.toLocaleString()}`
   }
+
+  const hasCorrection =
+    metric.original_value !== undefined &&
+    metric.original_value !== null &&
+    Number(metric.original_value) !== Number(metric.value)
 
   const getConfidenceBadge = (score) => {
     const pct = Math.round(score * 100)
@@ -79,6 +88,16 @@ export default function MetricCard({ metric, onEdit }) {
             <div className="text-lg font-bold font-mono text-slate-900">
               {formatValue(metric.value, metric.unit)}
             </div>
+            {hasCorrection && (
+              <div className="text-[11px] text-slate-500 font-mono">
+                Original: {formatValue(metric.original_value, metric.unit)}
+              </div>
+            )}
+            {metric.period && (
+              <div className="text-[11px] text-slate-400 font-medium">
+                Period: {metric.period}
+              </div>
+            )}
             <div className="text-[11px] text-slate-400 uppercase font-medium">{metric.unit}</div>
           </div>
 

@@ -24,10 +24,12 @@ export default function AuditNewPage() {
     const file = e.target.files[0]
     if (file) {
       if (!file.name.toLowerCase().endsWith('.pdf')) {
+        setSelectedFile(null)
         setError('Please select a valid PDF file (.pdf).')
         return
       }
       if (file.size > 50 * 1024 * 1024) {
+        setSelectedFile(null)
         setError('File size exceeds the 50 MB limit.')
         return
       }
@@ -70,7 +72,7 @@ export default function AuditNewPage() {
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Initiate Financial Filing Audit</h1>
         <p className="text-sm text-slate-500">
-          Autonomous document processing extracts 8 key metrics, reconciles against SEC XBRL facts, and flags anomalies.
+          Autonomous document processing extracts supported financial metrics, reconciles against SEC XBRL facts, and flags anomalies.
         </p>
       </div>
 
@@ -143,6 +145,9 @@ export default function AuditNewPage() {
                   )}
                 </label>
               </div>
+              <p className="text-[11px] text-slate-500">
+                Text-based PDFs only. Scanned or image-only filings are rejected because OCR is not implemented.
+              </p>
             </div>
           )}
 
@@ -228,7 +233,7 @@ export default function AuditNewPage() {
               <span>Multi-Layer Automated Validation</span>
             </div>
             <p className="text-brand-700">
-              The agent extracts 8 core metrics, verifies the Balance Sheet equation (Assets = Liabilities + Equity), tests YoY volatility, and performs ground-truth cross-checks against SEC EDGAR XBRL facts.
+              The agent extracts the financial metrics it can find, verifies the Balance Sheet equation (Assets = Liabilities + Equity), tests YoY volatility, and performs ground-truth cross-checks against SEC EDGAR XBRL facts. Missing metrics are reported as unavailable rather than invented.
             </p>
           </div>
 
