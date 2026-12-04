@@ -54,6 +54,7 @@ describe('DashboardPage', () => {
     expect(screen.getByText('MSFT (2023 10-K)')).toBeInTheDocument()
     expect(screen.getByText('View All (2)')).toBeInTheDocument()
     expect(screen.getByText('95.0%')).toBeInTheDocument()
+    expect(screen.getByText('Status: Pending Review')).toBeInTheDocument()
     expect(
       screen.getByText('Pending Human Review').parentElement,
     ).toHaveTextContent('1')
@@ -64,13 +65,49 @@ describe('DashboardPage', () => {
 
   it('shows an error with a retry action when history fails', async () => {
     api.audit.history.mockRejectedValue(new Error('Backend unavailable'))
-
     renderDashboard()
 
     expect(await screen.findByText('Backend unavailable')).toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: /retry/i }),
     ).toBeInTheDocument()
+  })
+
+  it('excludes unavailable and legacy placeholder accuracy from the average', async () => {
+    api.audit.history.mockResolvedValue([
+      {
+        id: 1,
+        ticker: 'AAPL',
+        year: 2023,
+        filing_type: '10-K',
+        status: 'APPROVED',
+        confidence_overall: 0.9,
+        xbrl_accuracy: 100,
+      },
+      {
+        id: 2,
+        ticker: 'MSFT',
+        year: 2023,
+        filing_type: '10-K',
+        status: 'PENDING_REVIEW',
+        confidence_overall: 0.9,
+        xbrl_accuracy: 94,
+      },
+      {
+        id: 3,
+        ticker: 'TSLA',
+        year: 2023,
+        filing_type: '10-K',
+        status: 'COMPLETED',
+        confidence_overall: 0.9,
+        xbrl_accuracy: null,
+      },
+    ])
+
+    renderDashboard()
+
+    // Only the two genuine reconciliations (100 and 94) contribute.
+    expect(await screen.findByText('97.0%')).toBeInTheDocument()
   })
 
   it('shows the empty state when the user has no audits', async () => {

@@ -4,25 +4,20 @@ Initializes app, CORS middleware, and mounts API routers.
 """
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.core.config import ALLOWED_ORIGINS
 from app.api.auth import router as auth_router
 from app.api.audit import router as audit_router
 
 app = FastAPI(
     title="Human-in-the-Loop Financial Filing Auditor API",
     description="Agentic AI backend for financial filing extraction, validation, and human review.",
-    version="0.1.0",
+    version="0.2.0",
 )
 
-# CORS configuration allowing local frontend development
-origins = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:3000",
-]
-
+# CORS configuration allowing environment-configured frontend origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

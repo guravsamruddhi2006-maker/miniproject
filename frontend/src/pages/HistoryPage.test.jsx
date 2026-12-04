@@ -50,6 +50,22 @@ describe('HistoryPage', () => {
     ).toBeInTheDocument()
   })
 
+  it('renders one consistent label for every supported status', async () => {
+    api.audit.history.mockResolvedValue([
+      { ...audit, id: 1, status: 'APPROVED' },
+      { ...audit, id: 2, status: 'COMPLETED' },
+      { ...audit, id: 3, status: 'PENDING_REVIEW' },
+      { ...audit, id: 4, status: 'REJECTED' },
+    ])
+
+    renderHistoryPage()
+
+    expect(await screen.findByText('Approved')).toBeInTheDocument()
+    expect(screen.getByText('Completed')).toBeInTheDocument()
+    expect(screen.getByText('Pending Review')).toBeInTheDocument()
+    expect(screen.getByText('Rejected')).toBeInTheDocument()
+  })
+
   it('shows an error with a retry action', async () => {
     api.audit.history.mockRejectedValue(new Error('History failed'))
 

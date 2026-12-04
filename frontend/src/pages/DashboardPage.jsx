@@ -16,6 +16,7 @@ import {
 import { api } from '../services/api'
 import { useAuth } from '../context/AuthContext'
 import { summarizeAudits } from '../utils/dashboard'
+import { statusLabel } from '../utils/status'
 
 export default function DashboardPage() {
   const { user } = useAuth()
@@ -198,7 +199,7 @@ export default function DashboardPage() {
                             : 'N/A'}
                         </span>
                         <span>•</span>
-                        <span>Status: {item.status}</span>
+                        <span>Status: {statusLabel(item.status)}</span>
                       </div>
                     </div>
                     <Link

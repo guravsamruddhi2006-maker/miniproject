@@ -1,15 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  CheckCircle2,
-  Clock,
-  Eye,
   AlertTriangle,
+  Eye,
   Loader2,
   ArrowRight,
   RefreshCw,
 } from 'lucide-react'
 import { api } from '../services/api'
+import StatusBadge from '../components/common/StatusBadge'
 
 export default function HistoryPage() {
   const [history, setHistory] = useState([])
@@ -33,36 +32,7 @@ export default function HistoryPage() {
     loadHistory()
   }, [loadHistory])
 
-  const getStatusBadge = (status) => {
-    switch (status) {
-      case 'APPROVED':
-      case 'COMPLETED':
-        return (
-          <span className="inline-flex items-center space-x-1 bg-emerald-50 text-emerald-700 text-xs px-2.5 py-1 rounded-full font-semibold border border-emerald-200">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>Approved</span>
-          </span>
-        )
-      case 'PENDING_REVIEW':
-        return (
-          <span className="inline-flex items-center space-x-1 bg-amber-50 text-amber-700 text-xs px-2.5 py-1 rounded-full font-semibold border border-amber-200">
-            <Clock className="w-3.5 h-3.5" />
-            <span>Pending Review</span>
-          </span>
-        )
-      case 'REJECTED':
-        return (
-          <span className="inline-flex items-center space-x-1 bg-red-50 text-red-700 text-xs px-2.5 py-1 rounded-full font-semibold border border-red-200">
-            <AlertTriangle className="w-3.5 h-3.5" />
-            <span>Rejected</span>
-          </span>
-        )
-      default:
-        return (
-          <span className="text-xs font-semibold text-slate-600">{status}</span>
-        )
-    }
-  }
+  const getStatusBadge = (status) => <StatusBadge status={status} />
 
   return (
     <div className="space-y-6">

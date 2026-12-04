@@ -17,6 +17,7 @@ import { api } from '../services/api'
 import MetricCard from '../components/audit/MetricCard'
 import ReviewModal from '../components/audit/ReviewModal'
 import { buildApprovePayload, buildRejectPayload } from '../utils/review'
+import { statusLabel } from '../utils/status'
 
 const formatXbrlValue = (value, unit) => {
   if (value === null || value === undefined || Number.isNaN(Number(value))) {
@@ -195,18 +196,18 @@ export default function AuditReviewPage() {
             </h1>
             {audit?.status === 'PENDING_REVIEW' && (
               <span className="bg-amber-100 text-amber-800 text-xs font-bold px-2.5 py-1 rounded-full border border-amber-200">
-                PAUSED FOR REVIEW
+                {statusLabel('PENDING_REVIEW')}
               </span>
             )}
             {isApproved && (
               <span className="bg-emerald-100 text-emerald-800 text-xs font-bold px-2.5 py-1 rounded-full border border-emerald-200 flex items-center space-x-1">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>AUDIT APPROVED</span>
+                <span>{statusLabel(audit?.status)}</span>
               </span>
             )}
             {isRejected && (
               <span className="bg-red-100 text-red-800 text-xs font-bold px-2.5 py-1 rounded-full border border-red-200">
-                REJECTED
+                {statusLabel('REJECTED')}
               </span>
             )}
           </div>

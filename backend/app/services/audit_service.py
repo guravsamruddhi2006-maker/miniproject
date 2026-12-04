@@ -6,9 +6,9 @@ and cross-references SEC EDGAR XBRL facts.
 import os
 import re
 import uuid
-from pathlib import Path
 from typing import List, Tuple, Dict, Any, Optional
 from app.database import AuditRepository, DocumentRepository
+from app.core.config import UPLOAD_DIR
 from app.models.audit import FilingAudit
 from app.schemas.audit import AuditStatus, MetricStatus
 from app.services.mock_data import FILING_FIXTURES
@@ -21,10 +21,8 @@ from app.services.xbrl_service import reconcile_metrics_with_xbrl
 
 CONFIDENCE_THRESHOLD = 0.85
 
-# Resolve the upload directory from the environment so Phase 4 does not depend
-# on the Phase 5 configuration module. The default stays backend/uploads.
-BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
-UPLOAD_DIR = os.getenv("UPLOAD_DIR", str(BACKEND_DIR / "uploads"))
+# The upload directory is resolved once by app.core.config (absolute,
+# independent of the process working directory).
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
@@ -135,6 +133,14 @@ def execute_audit(
 ) -> FilingAudit:
     """
     Executes financial filing extraction, runs validation engine, compares with XBRL ground truth, and persists to SQLite.
+
+    Approval policy (identical for the ticker and PDF-intake pathways):
+
+    * A filing is auto-approved only when the validation engine raises no
+      flags for any metric.
+    * Any flagged metric (confidence below 0.85, a year-over-year move above
+      30%, or a balance-sheet imbalance above 5%) forces PENDING_REVIEW and the
+      human-review checkpoint, regardless of how the filing was submitted.
     """
     ticker_clean = ticker.upper().strip()
     year_str = str(year)
@@ -168,7 +174,6 @@ def execute_audit(
     xbrl_acc = xbrl_report.get("overall_accuracy_percentage")
 
     status = AuditStatus.PENDING_REVIEW.value if requires_review else AuditStatus.APPROVED.value
-
     # 3. Persist to SQLite
     audit = AuditRepository.create_audit(
         user_id=user_id,

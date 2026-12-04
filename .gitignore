@@ -46,17 +46,34 @@ ENV/
 env.bak/
 venv.bak/
 
-# SQLite & Database
-*.db
-*.sqlite3
+# SQLite runtime journals (the database file itself is tracked project data)
 *.db-journal
+*.db-wal
+*.db-shm
 
-# Environment Variables
+# Environment Variables and credentials (never commit actual values)
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
+*.env
+
+# Private keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.p8
+*.jks
+*.keystore
+id_rsa
+id_ed25519
+
+# Local secret stores
+secrets/
+.secrets/
+*.secret
+credentials.json
+service-account*.json
 
 # Testing & Coverage
 .coverage

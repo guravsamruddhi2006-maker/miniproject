@@ -66,7 +66,9 @@ def init_db():
         status TEXT NOT NULL,
         requires_human_review BOOLEAN NOT NULL,
         confidence_overall REAL NOT NULL,
-        xbrl_accuracy REAL DEFAULT 95.0,
+        -- NULL means "no SEC reconciliation is available". Never default to a
+        -- fabricated accuracy score.
+        xbrl_accuracy REAL,
         document_id INTEGER,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         reviewed_at TIMESTAMP,
@@ -113,9 +115,10 @@ def init_db():
     )
     """)
 
-    # Safely migrate columns if existing table lacked document_id or xbrl_accuracy
+    # Safely migrate columns if an existing table lacked document_id or
+    # xbrl_accuracy. New columns are nullable: NULL means unknown/unavailable.
     try:
-        cursor.execute("ALTER TABLE filing_audits ADD COLUMN xbrl_accuracy REAL DEFAULT 95.0")
+        cursor.execute("ALTER TABLE filing_audits ADD COLUMN xbrl_accuracy REAL")
     except Exception:
         pass
     try:
@@ -133,6 +136,29 @@ def init_db():
             cursor.execute(migration)
         except Exception:
             pass
+
+    # Stabilisation migration (B5): earlier phases stored the schema default
+    # 95.0 for every filing even when no SEC reconciliation had happened.
+    # Those legacy rows are provable by two facts:
+    #   * their extracted metrics predate reporting periods (period IS NULL);
+    #   * they have no uploaded document.
+    # Genuine reconciliations always store a reporting period on every metric,
+    # so this only resets the fabricated placeholders to "unknown" (NULL).
+    # It is idempotent and does not delete audits, metrics or logs.
+    cursor.execute(
+        """
+        UPDATE filing_audits
+           SET xbrl_accuracy = NULL
+         WHERE xbrl_accuracy = 95.0
+           AND document_id IS NULL
+           AND NOT EXISTS (
+                 SELECT 1
+                   FROM extracted_metrics m
+                  WHERE m.audit_id = filing_audits.id
+                    AND m.period IS NOT NULL
+           )
+        """
+    )
 
     conn.commit()
     conn.close()
