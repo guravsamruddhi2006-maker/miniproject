@@ -3,13 +3,22 @@
  * No fallback accuracy values are invented on the client.
  */
 
+const PENDING_STATUSES = new Set(['PENDING_REVIEW', 'FLAGGED'])
+const APPROVED_STATUSES = new Set(['APPROVED', 'COMPLETED'])
+
 export function summarizeAudits(history = []) {
   const totalAudits = history.length
-  const pendingCount = history.filter(
-    (item) => item.status === 'PENDING_REVIEW',
+  // "Awaiting action" is every filing that still needs a human decision. The
+  // legacy FLAGGED status is included so old rows are never hidden from the
+  // reviewer queue.
+  const pendingCount = history.filter((item) =>
+    PENDING_STATUSES.has(item.status),
   ).length
-  const approvedCount = history.filter(
-    (item) => item.status === 'APPROVED' || item.status === 'COMPLETED',
+  const approvedCount = history.filter((item) =>
+    APPROVED_STATUSES.has(item.status),
+  ).length
+  const rejectedCount = history.filter(
+    (item) => item.status === 'REJECTED',
   ).length
 
   const accuracyValues = history
@@ -22,5 +31,5 @@ export function summarizeAudits(history = []) {
         accuracyValues.length
       : null
 
-  return { totalAudits, pendingCount, approvedCount, avgXbrl }
+  return { totalAudits, pendingCount, approvedCount, rejectedCount, avgXbrl }
 }

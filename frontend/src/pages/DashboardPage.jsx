@@ -12,6 +12,7 @@ import {
   Loader2,
   AlertCircle,
   RefreshCw,
+  XCircle,
 } from 'lucide-react'
 import { api } from '../services/api'
 import { useAuth } from '../context/AuthContext'
@@ -41,7 +42,7 @@ export default function DashboardPage() {
     loadData()
   }, [loadData])
 
-  const { totalAudits, pendingCount, approvedCount, avgXbrl } =
+  const { totalAudits, pendingCount, approvedCount, rejectedCount, avgXbrl } =
     summarizeAudits(history)
 
   const stats = [
@@ -53,20 +54,27 @@ export default function DashboardPage() {
     },
     {
       label: 'Pending Human Review',
+      hint: 'Awaiting auditor action',
       value: pendingCount.toString(),
       icon: AlertTriangle,
       color: 'text-amber-600 bg-amber-50',
     },
     {
-      label: 'Avg SEC XBRL Accuracy',
-      value: avgXbrl === null ? '—' : `${avgXbrl.toFixed(1)}%`,
-      icon: Award,
-      color: 'text-emerald-600 bg-emerald-50',
-    },
-    {
       label: 'Approved & Finalized',
       value: approvedCount.toString(),
       icon: TrendingUp,
+      color: 'text-emerald-600 bg-emerald-50',
+    },
+    {
+      label: 'Rejected & Finalized',
+      value: rejectedCount.toString(),
+      icon: XCircle,
+      color: 'text-red-600 bg-red-50',
+    },
+    {
+      label: 'Avg SEC XBRL Accuracy',
+      value: avgXbrl === null ? '—' : `${avgXbrl.toFixed(1)}%`,
+      icon: Award,
       color: 'text-purple-600 bg-purple-50',
     },
   ]
@@ -120,7 +128,7 @@ export default function DashboardPage() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
             {stats.map((stat) => {
               const Icon = stat.icon
               return (
@@ -138,6 +146,11 @@ export default function DashboardPage() {
                     <div className="text-xs font-medium text-slate-500">
                       {stat.label}
                     </div>
+                    {stat.hint && (
+                      <div className="text-[11px] text-amber-700 font-medium">
+                        {stat.hint}
+                      </div>
+                    )}
                   </div>
                 </div>
               )
@@ -169,7 +182,12 @@ export default function DashboardPage() {
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {history.slice(0, 5).map((item) => (
+                {history.slice(0, 5).map((item) => {
+                  const identity = item.document_identity
+                  const secComparisonAllowed = identity
+                    ? identity.comparison_allowed !== false
+                    : true
+                  return (
                   <div
                     key={item.id}
                     className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
@@ -177,7 +195,8 @@ export default function DashboardPage() {
                     <div className="space-y-0.5">
                       <div className="flex items-center space-x-2 flex-wrap gap-y-1">
                         <span className="font-bold text-slate-900 text-sm">
-                          {item.ticker} ({item.year} {item.filing_type})
+                          {identity?.company_name || item.ticker} (
+                          {identity?.reporting_year ?? item.year} {item.filing_type})
                         </span>
                         {item.document_filename && (
                           <span className="text-[11px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded flex items-center space-x-1">
@@ -187,16 +206,26 @@ export default function DashboardPage() {
                         )}
                       </div>
                       <div className="text-xs text-slate-400 flex items-center space-x-2 flex-wrap gap-y-1">
-                        <span>
-                          Confidence:{' '}
+                        <span
+                          title="Rule-based document extraction confidence, not financial correctness."
+                        >
+                          Extraction confidence:{' '}
                           {Math.round((item.confidence_overall || 0) * 100)}%
                         </span>
                         <span>•</span>
-                        <span className="text-emerald-700 font-medium">
-                          XBRL Match:{' '}
-                          {typeof item.xbrl_accuracy === 'number'
-                            ? `${item.xbrl_accuracy}%`
-                            : 'N/A'}
+                        <span
+                          className={
+                            secComparisonAllowed
+                              ? 'text-emerald-700 font-medium'
+                              : 'text-slate-500 font-medium'
+                          }
+                        >
+                          SEC:{' '}
+                          {!secComparisonAllowed
+                            ? 'not comparable'
+                            : typeof item.xbrl_accuracy === 'number'
+                              ? `${item.xbrl_accuracy}%`
+                              : 'not available'}
                         </span>
                         <span>•</span>
                         <span>Status: {statusLabel(item.status)}</span>
@@ -210,7 +239,8 @@ export default function DashboardPage() {
                       <span>Inspect</span>
                     </Link>
                   </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </div>

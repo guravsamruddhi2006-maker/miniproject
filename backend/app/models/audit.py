@@ -108,6 +108,7 @@ class DocumentModel:
         uploaded_at: Optional[datetime] = None,
         page_count: Optional[int] = None,
         text_preview: Optional[str] = None,
+        identity: Optional[dict] = None,
     ):
         self.id = id
         self.filename = filename
@@ -118,6 +119,7 @@ class DocumentModel:
         self.uploaded_at = uploaded_at or datetime.utcnow()
         self.page_count = page_count
         self.text_preview = text_preview
+        self.identity = identity
 
     def to_dict(self):
         return {
@@ -129,6 +131,7 @@ class DocumentModel:
             "uploaded_at": self.uploaded_at.isoformat() if isinstance(self.uploaded_at, datetime) else self.uploaded_at,
             "page_count": self.page_count,
             "text_preview": self.text_preview,
+            "identity": self.identity,
         }
 
 
@@ -148,6 +151,7 @@ class FilingAudit:
         document_filename: Optional[str] = None,
         document_page_count: Optional[int] = None,
         document_text_preview: Optional[str] = None,
+        document_identity: Optional[dict] = None,
         created_at: Optional[datetime] = None,
         reviewed_at: Optional[datetime] = None,
         reviewer_id: Optional[int] = None,
@@ -165,6 +169,9 @@ class FilingAudit:
         self.document_filename = document_filename
         self.document_page_count = document_page_count
         self.document_text_preview = document_text_preview
+        # Identity extracted from the full document at intake. ``None`` for
+        # Direct EDGAR audits and for legacy rows that predate persistence.
+        self.document_identity = document_identity
         self.created_at = created_at or datetime.utcnow()
         self.reviewed_at = reviewed_at
         self.reviewer_id = reviewer_id

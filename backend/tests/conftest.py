@@ -22,6 +22,9 @@ os.environ["DATABASE_PATH"] = str(_TEST_DB)
 os.environ["UPLOAD_DIR"] = str(_TEST_UPLOADS)
 os.environ["FFA_TEST_ROOT"] = str(_TEST_ROOT)
 os.environ.setdefault("SECRET_KEY", "phase2-test-secret-key-not-for-production")
+# Keep SEC failure tests fast and deterministic: no retry sleeps in the suite.
+os.environ.setdefault("SEC_MAX_ATTEMPTS", "1")
+os.environ.setdefault("SEC_RETRY_BACKOFF_SECONDS", "0")
 
 
 def pytest_sessionfinish(session, exitstatus):

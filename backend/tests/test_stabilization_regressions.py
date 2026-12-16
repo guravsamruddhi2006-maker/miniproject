@@ -255,7 +255,7 @@ def _make_user(prefix):
     )
 
 
-def test_identical_metrics_produce_identical_decisions_on_both_paths():
+def test_identical_metrics_are_always_queued_for_human_review_on_both_paths():
     user = _make_user("policy")
 
     first = execute_audit(
@@ -271,9 +271,10 @@ def test_identical_metrics_produce_identical_decisions_on_both_paths():
         custom_metrics=_clean_metrics(),
     )
 
-    assert first.status == second.status == "APPROVED"
-    assert first.requires_human_review is False
-    assert second.requires_human_review is False
+    # Phase 6: clean extractions are no longer auto-approved.
+    assert first.status == second.status == "PENDING_REVIEW"
+    assert first.requires_human_review is True
+    assert second.requires_human_review is True
 
 
 def test_low_confidence_metric_forces_review():
@@ -387,8 +388,12 @@ def test_pdf_intake_uses_the_same_approval_policy():
 
     clean = _upload_pdf(_make_pdf(CLEAN_PDF_LINES), headers)
     assert clean.status_code == 201, clean.text
-    assert clean.json()["status"] == "APPROVED"
-    assert clean.json()["requires_human_review"] is False
+    # Phase 6: even a clean, fully reconciled filing awaits a human decision.
+    assert clean.json()["status"] == "PENDING_REVIEW"
+    assert clean.json()["requires_human_review"] is True
+    assert "AUDIT_AUTO_APPROVED" not in [
+        log["action"] for log in clean.json()["logs"]
+    ]
 
     flagged = _upload_pdf(_make_pdf(IMBALANCED_PDF_LINES), headers)
     assert flagged.status_code == 201, flagged.text

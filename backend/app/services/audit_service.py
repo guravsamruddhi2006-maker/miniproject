@@ -4,7 +4,6 @@ Applies accounting identities, confidence scoring thresholds, YoY anomaly detect
 and cross-references SEC EDGAR XBRL facts.
 """
 import os
-import re
 import uuid
 from typing import List, Tuple, Dict, Any, Optional
 from app.database import AuditRepository, DocumentRepository
@@ -17,6 +16,7 @@ from app.services.document_parser import (
     sanitize_filename,
     extract_document,
 )
+from app.services.document_identity import build_reference, storage_ticker
 from app.services.xbrl_service import reconcile_metrics_with_xbrl
 
 CONFIDENCE_THRESHOLD = 0.85
@@ -130,17 +130,25 @@ def execute_audit(
     filing_type: str = "10-K",
     custom_metrics: Optional[List[Dict[str, Any]]] = None,
     document_id: Optional[int] = None,
+    reference: Optional[Dict[str, Any]] = None,
+    document_identity: Optional[Dict[str, Any]] = None,
 ) -> FilingAudit:
     """
-    Executes financial filing extraction, runs validation engine, compares with XBRL ground truth, and persists to SQLite.
+    Executes financial filing extraction, runs the validation engine, compares
+    with XBRL ground truth, and persists the filing to SQLite.
+
+    ``reference`` is supplied only by the PDF intake workflow. It carries the
+    document-derived identity and whether SEC reconciliation is allowed. When it
+    is ``None`` the Direct EDGAR workflow uses the explicit ticker/year exactly
+    as before.
 
     Approval policy (identical for the ticker and PDF-intake pathways):
 
-    * A filing is auto-approved only when the validation engine raises no
-      flags for any metric.
-    * Any flagged metric (confidence below 0.85, a year-over-year move above
-      30%, or a balance-sheet imbalance above 5%) forces PENDING_REVIEW and the
-      human-review checkpoint, regardless of how the filing was submitted.
+    * No intake pathway auto-approves a filing. Every new audit is stored as
+      ``PENDING_REVIEW`` with ``requires_human_review = True``.
+    * Validation flags (low confidence, a year-over-year move above 30%, or a
+      balance-sheet imbalance above 5%) remain visible on the affected metrics,
+      but they never bypass or replace the mandatory human decision.
     """
     ticker_clean = ticker.upper().strip()
     year_str = str(year)
@@ -160,20 +168,36 @@ def execute_audit(
             "No supported financial metrics could be extracted from this filing."
         )
 
-    # Attach the reporting period when the source did not provide one.
-    for metric in raw_metrics:
-        if not metric.get("period"):
-            metric["period"] = f"FY{year}"
+    # Attach the reporting period when the source did not provide one. PDF
+    # metrics keep whatever period the document actually stated; the form year
+    # must never be written into a document-derived period.
+    if custom_metrics is None:
+        for metric in raw_metrics:
+            if not metric.get("period"):
+                metric["period"] = f"FY{year}"
 
     # 1. Run validation engine
     validated_metrics, requires_review, confidence_overall = run_validation_checks(raw_metrics)
 
     # 2. Reconcile against SEC EDGAR XBRL ground-truth facts. When SEC data is
     # unavailable the service returns ``None`` rather than inventing a score.
-    xbrl_report = reconcile_metrics_with_xbrl(validated_metrics, ticker_clean, year)
+    if reference is not None:
+        reference_ticker = reference.get("ticker") or ticker_clean
+        reference_year = reference.get("year") or year
+        xbrl_report = reconcile_metrics_with_xbrl(
+            validated_metrics,
+            reference_ticker,
+            reference_year,
+            reference=reference,
+        )
+    else:
+        xbrl_report = reconcile_metrics_with_xbrl(
+            validated_metrics, ticker_clean, year
+        )
     xbrl_acc = xbrl_report.get("overall_accuracy_percentage")
 
-    status = AuditStatus.PENDING_REVIEW.value if requires_review else AuditStatus.APPROVED.value
+    status = AuditStatus.PENDING_REVIEW.value
+    requires_human_review = True
     # 3. Persist to SQLite
     audit = AuditRepository.create_audit(
         user_id=user_id,
@@ -181,11 +205,13 @@ def execute_audit(
         year=year,
         filing_type=filing_type,
         status=status,
-        requires_human_review=requires_review,
+        requires_human_review=requires_human_review,
         confidence_overall=confidence_overall,
         metrics=validated_metrics,
         document_id=document_id,
         xbrl_accuracy=xbrl_acc,
+        document_identity=document_identity,
+        validation_flagged=requires_review,
     )
 
     return audit
@@ -195,27 +221,27 @@ def process_pdf_document_audit(
     user_id: int,
     file_bytes: bytes,
     filename: str,
-    ticker: str,
-    year: int,
     filing_type: str = "10-K",
 ) -> FilingAudit:
     """
     Validates an uploaded PDF, parses its text and tables, extracts only the
-    metrics that are actually present, runs validations and XBRL reconciliation,
-    and returns the fully registered audit.
+    metrics that are actually present, derives the document's own company and
+    reporting identity, and returns the fully registered audit.
+
+    Company, reporting year, and currency come from the document. The upload
+    form does not supply a ticker or year, and no default is applied. SEC
+    reconciliation runs only when ``build_reference`` verifies the identity.
     """
     # 1. Validate PDF file (size, magic bytes, empty uploads)
     valid, err_msg = validate_pdf_file(file_bytes, filename)
     if not valid:
         raise ValueError(err_msg)
 
-    # 2. Store the file securely. The ticker is sanitized too, because it comes
-    # from a form field and must never be able to escape the upload directory.
+    # 2. Store the file securely under a neutral document name. The filename is
+    # sanitized because it comes from the client and must never escape the
+    # upload directory.
     sanitized_name = sanitize_filename(filename)
-    safe_ticker = re.sub(r"[^A-Za-z0-9]", "", ticker.upper()) or "FILING"
-    stored_name = (
-        f"{safe_ticker}_{year}_{uuid.uuid4().hex[:8]}_{sanitized_name}"
-    )
+    stored_name = f"PDF_{uuid.uuid4().hex[:8]}_{sanitized_name}"
     saved_path = os.path.join(UPLOAD_DIR, stored_name)
 
     with open(saved_path, "wb") as handle:
@@ -223,10 +249,13 @@ def process_pdf_document_audit(
 
     doc = None
     try:
-        # 3. Extract text, page count, preview, and real metrics. Corrupt,
-        # encrypted, scanned, or text-less PDFs raise a clear ValueError.
-        document_data = extract_document(saved_path, fiscal_year=year)
+        # 3. Extract text, page count, preview, real metrics, and identity.
+        # Corrupt, encrypted, scanned, or text-less PDFs raise a clear
+        # ValueError. No fiscal_year is passed: the document is the only source
+        # of its reporting period.
+        document_data = extract_document(saved_path)
         extracted_metrics = document_data["metrics"]
+        identity = document_data.get("identity") or {}
 
         if not extracted_metrics:
             raise ValueError(
@@ -235,7 +264,12 @@ def process_pdf_document_audit(
                 "recognisable financial statement lines."
             )
 
-        # 4. Create the document record only after parsing succeeds, so a bad
+        # 4. Decide whether the document identifies a verified SEC reference.
+        reference = build_reference(identity, extracted_metrics)
+        stored_ticker = storage_ticker(identity, reference)
+        stored_year = int(reference.get("year") or 0)
+
+        # 5. Create the document record only after parsing succeeds, so a bad
         # upload does not leave an orphaned database row.
         doc = DocumentRepository.create_document(
             filename=sanitized_name,
@@ -244,16 +278,21 @@ def process_pdf_document_audit(
             mime_type="application/pdf",
             page_count=document_data["page_count"],
             text_preview=document_data["text_preview"],
+            identity=identity,
         )
 
-        # 5. Execute the audit with the extracted document metrics.
+        # 6. Execute the audit with the extracted document metrics. The stored
+        # ticker/year describe the document itself; reconciliation only uses
+        # the verified reference carried in ``reference``.
         audit = execute_audit(
             user_id=user_id,
-            ticker=ticker,
-            year=year,
+            ticker=stored_ticker,
+            year=stored_year,
             filing_type=filing_type,
             custom_metrics=extracted_metrics,
             document_id=doc.id,
+            reference=reference,
+            document_identity=identity,
         )
     except Exception:
         # Do not keep untrusted/partial files or document rows around when

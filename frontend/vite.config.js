@@ -4,6 +4,13 @@ import react from '@vitejs/plugin-react'
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [react()],
+  test: {
+    // The UI suites render the full review and dashboard pages (including the
+    // append-only trail), which can take several seconds under parallel load.
+    // A higher per-test ceiling keeps the suite deterministic without changing
+    // production behaviour.
+    testTimeout: 15000,
+  },
   server: {
     port: 5173,
     host: true,

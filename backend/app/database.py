@@ -3,6 +3,8 @@ SQLite Database Layer for Financial Filing Auditor.
 Manages connection, table creation, append-only audit trail logs, document storage, and queries.
 Includes connection reuse and 30s lock timeout to prevent SQLite concurrency deadlocks.
 """
+import json
+import math
 import sqlite3
 from datetime import datetime, timezone
 from typing import List, Optional, Dict, Any
@@ -19,6 +21,40 @@ def get_db_connection(timeout: float = 30.0):
     conn = sqlite3.connect(DATABASE_FILE, timeout=timeout, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _correction_context_note(
+    context: Dict[str, Any], old_value: float, new_value: float
+) -> str:
+    """
+    Builds the immutable SEC/variance context stored with a correction.
+
+    ``context`` comes from the genuine reconciliation report (never invented).
+    When no comparable SEC fact exists, the note says so explicitly instead of
+    printing a misleading zero variance.
+    """
+    xbrl_value = context.get("xbrl_value")
+    if xbrl_value is None:
+        return "No comparable SEC XBRL fact was available for this metric."
+
+    def variance(value: float) -> Optional[float]:
+        try:
+            reference = float(xbrl_value)
+            if reference == 0:
+                return None
+            return round(((float(value) - reference) / abs(reference)) * 100, 2)
+        except (TypeError, ValueError):
+            return None
+
+    before = variance(old_value)
+    after = variance(new_value)
+    if before is None or after is None:
+        return f"SEC XBRL value: {xbrl_value}; variance could not be computed."
+    return (
+        f"SEC XBRL value: {xbrl_value}; "
+        f"variance before correction: {before:.2f}%; "
+        f"variance after correction: {after:.2f}%."
+    )
 
 
 def init_db():
@@ -131,6 +167,7 @@ def init_db():
         "ALTER TABLE extracted_metrics ADD COLUMN period TEXT",
         "ALTER TABLE documents ADD COLUMN page_count INTEGER",
         "ALTER TABLE documents ADD COLUMN text_preview TEXT",
+        "ALTER TABLE documents ADD COLUMN identity_json TEXT",
     ):
         try:
             cursor.execute(migration)
@@ -229,14 +266,15 @@ class DocumentRepository:
         audit_id: Optional[int] = None,
         page_count: Optional[int] = None,
         text_preview: Optional[str] = None,
+        identity: Optional[Dict[str, Any]] = None,
     ) -> DocumentModel:
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute(
             """
             INSERT INTO documents
-            (filename, file_path, file_size, mime_type, audit_id, page_count, text_preview)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            (filename, file_path, file_size, mime_type, audit_id, page_count, text_preview, identity_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 filename,
@@ -246,6 +284,7 @@ class DocumentRepository:
                 audit_id,
                 page_count,
                 text_preview,
+                json.dumps(identity) if identity else None,
             ),
         )
         doc_id = cursor.lastrowid
@@ -260,6 +299,7 @@ class DocumentRepository:
             audit_id=audit_id,
             page_count=page_count,
             text_preview=text_preview,
+            identity=identity,
         )
 
     @staticmethod
@@ -280,6 +320,12 @@ class DocumentRepository:
         conn.close()
         if not row:
             return None
+        identity = None
+        if "identity_json" in row.keys() and row["identity_json"]:
+            try:
+                identity = json.loads(row["identity_json"])
+            except (TypeError, ValueError):
+                identity = None
         return DocumentModel(
             id=row["id"],
             filename=row["filename"],
@@ -290,6 +336,7 @@ class DocumentRepository:
             uploaded_at=datetime.fromisoformat(row["uploaded_at"]) if isinstance(row["uploaded_at"], str) else row["uploaded_at"],
             page_count=row["page_count"] if "page_count" in row.keys() else None,
             text_preview=row["text_preview"] if "text_preview" in row.keys() else None,
+            identity=identity,
         )
 
 
@@ -395,6 +442,8 @@ class AuditRepository:
         metrics: List[dict],
         document_id: Optional[int] = None,
         xbrl_accuracy: Optional[float] = None,
+        document_identity: Optional[Dict[str, Any]] = None,
+        validation_flagged: bool = False,
     ) -> FilingAudit:
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -450,24 +499,38 @@ class AuditRepository:
                 )
             )
 
-        # Append initial immutable audit log using the same connection before commit
+        # Append initial immutable audit log using the same connection before
+        # commit. Every intake is queued for mandatory human review: the engine
+        # never records an automatic approval, regardless of confidence, SEC
+        # availability, or a zero variance.
         user = UserRepository.get_by_id(user_id)
-        action_name = "AUDIT_PAUSED_FOR_REVIEW" if requires_human_review else "AUDIT_AUTO_APPROVED"
+        action_name = "AUDIT_PENDING_REVIEW"
+        review_note = (
+            "Filing queued for mandatory human review. No automatic approval "
+            "was applied."
+        )
+        if validation_flagged:
+            review_note += " Validation flags were raised during extraction."
         AuditLogRepository.append_log(
             audit_id=audit_id,
             action=action_name,
             reviewer_id=user_id,
             reviewer_email=user.email if user else "system@agent",
-            comments=f"Automated filing intake and validation completed with confidence {confidence_overall * 100:.0f}%.",
+            comments=(
+                f"Automated filing intake and validation completed with "
+                f"confidence {confidence_overall * 100:.0f}%. {review_note}"
+            ),
             conn=conn,
         )
 
         document_filename = None
         document_page_count = None
         document_text_preview = None
+        stored_identity = document_identity
         if document_id:
             cursor.execute(
-                "SELECT filename, page_count, text_preview FROM documents WHERE id = ?",
+                "SELECT filename, page_count, text_preview, identity_json "
+                "FROM documents WHERE id = ?",
                 (document_id,),
             )
             doc_row = cursor.fetchone()
@@ -483,6 +546,15 @@ class AuditRepository:
                     if "text_preview" in doc_row.keys()
                     else None
                 )
+                if (
+                    stored_identity is None
+                    and "identity_json" in doc_row.keys()
+                    and doc_row["identity_json"]
+                ):
+                    try:
+                        stored_identity = json.loads(doc_row["identity_json"])
+                    except (TypeError, ValueError):
+                        stored_identity = None
 
         conn.commit()
         conn.close()
@@ -501,6 +573,7 @@ class AuditRepository:
             document_filename=document_filename,
             document_page_count=document_page_count,
             document_text_preview=document_text_preview,
+            document_identity=stored_identity,
         )
         audit.metrics = created_metrics
         audit.logs = AuditLogRepository.get_logs_for_audit(audit_id)
@@ -522,10 +595,12 @@ class AuditRepository:
         doc_filename = None
         doc_page_count = None
         doc_text_preview = None
+        doc_identity = None
         doc_id = audit_row["document_id"] if "document_id" in audit_row.keys() else None
         if doc_id:
             cursor.execute(
-                "SELECT filename, page_count, text_preview FROM documents WHERE id = ?",
+                "SELECT filename, page_count, text_preview, identity_json "
+                "FROM documents WHERE id = ?",
                 (doc_id,),
             )
             doc_row = cursor.fetchone()
@@ -541,6 +616,11 @@ class AuditRepository:
                     if "text_preview" in doc_row.keys()
                     else None
                 )
+                if "identity_json" in doc_row.keys() and doc_row["identity_json"]:
+                    try:
+                        doc_identity = json.loads(doc_row["identity_json"])
+                    except (TypeError, ValueError):
+                        doc_identity = None
 
         conn.close()
 
@@ -565,6 +645,7 @@ class AuditRepository:
             document_filename=doc_filename,
             document_page_count=doc_page_count,
             document_text_preview=doc_text_preview,
+            document_identity=doc_identity,
             created_at=datetime.fromisoformat(audit_row["created_at"]) if isinstance(audit_row["created_at"], str) else audit_row["created_at"],
             reviewed_at=datetime.fromisoformat(audit_row["reviewed_at"]) if audit_row["reviewed_at"] else None,
             reviewer_id=audit_row["reviewer_id"],
@@ -597,13 +678,52 @@ class AuditRepository:
     def update_review(
         audit_id: int,
         reviewer_id: int,
-        overall_status: str,
+        overall_decision: str,
         metric_updates: List[dict],
         comments: Optional[str] = None,
+        sec_context: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> Optional[FilingAudit]:
+        """
+        Applies an authorised human review decision.
+
+        ``overall_decision`` is one of ``APPROVE``, ``REJECT``, ``SAVE`` (or the
+        legacy ``EDIT`` alias). ``SAVE``/``EDIT`` persist corrections while
+        leaving the audit in ``PENDING_REVIEW``; only ``APPROVE`` and ``REJECT``
+        finalise it. The audit trail is append-only and every write happens in
+        a single SQLite transaction, so a validation failure leaves the audit
+        and its metrics untouched.
+        """
         existing = AuditRepository.get_audit(audit_id)
         if not existing:
             return None
+
+        decision = (overall_decision or "").strip().upper()
+        status_map = {
+            "APPROVE": AuditStatus.APPROVED.value,
+            "REJECT": AuditStatus.REJECTED.value,
+            "SAVE": AuditStatus.PENDING_REVIEW.value,
+            "EDIT": AuditStatus.PENDING_REVIEW.value,
+        }
+        if decision not in status_map:
+            raise ValueError(f"Unsupported review decision: {overall_decision!r}.")
+
+        terminal_statuses = {
+            AuditStatus.APPROVED.value,
+            AuditStatus.COMPLETED.value,
+            AuditStatus.REJECTED.value,
+        }
+        if existing.status in terminal_statuses:
+            raise ValueError(
+                f"Audit #{audit_id} is already {existing.status} and can no "
+                "longer be modified."
+            )
+
+        reason = (comments or "").strip()
+        if decision == "REJECT" and not reason:
+            raise ValueError("A rejection reason is required.")
+
+        target_status = status_map[decision]
+        finalised = decision in {"APPROVE", "REJECT"}
 
         user = UserRepository.get_by_id(reviewer_id)
         reviewer_email = user.email if user else f"user:{reviewer_id}"
@@ -613,107 +733,173 @@ class AuditRepository:
         cursor = conn.cursor()
         now = datetime.now(timezone.utc).isoformat()
 
-        cursor.execute(
-            """
-            UPDATE filing_audits 
-            SET status = ?, requires_human_review = 0, reviewed_at = ?, reviewer_id = ?
-            WHERE id = ?
-            """,
-            (overall_status, now, reviewer_id, audit_id),
-        )
-
-        for update in metric_updates:
-            name = update.get("metric_name")
-            corrected = update.get("corrected_value")
-            notes = update.get("reviewer_notes")
-            orig_m = metric_dict.get(name)
-
-            if corrected is not None and orig_m:
-                # Preserve the originally extracted value the first time a
-                # reviewer changes a metric. Later corrections keep the same
-                # original so the filing evidence stays traceable.
+        try:
+            if finalised:
                 cursor.execute(
                     """
-                    UPDATE extracted_metrics
-                    SET value = ?,
-                        status = ?,
-                        validation_notes = ?,
-                        original_value = COALESCE(original_value, ?)
-                    WHERE audit_id = ? AND name = ?
+                    UPDATE filing_audits
+                    SET status = ?, requires_human_review = 0,
+                        reviewed_at = ?, reviewer_id = ?
+                    WHERE id = ?
                     """,
-                    (
-                        corrected,
-                        MetricStatus.MANUALLY_EDITED.value,
-                        notes,
-                        orig_m.value,
-                        audit_id,
-                        name,
-                    ),
+                    (target_status, now, reviewer_id, audit_id),
                 )
-                AuditLogRepository.append_log(
-                    audit_id=audit_id,
-                    action="METRIC_CORRECTED",
-                    metric_name=name,
-                    previous_value=orig_m.value,
-                    new_value=float(corrected),
-                    previous_status=orig_m.status,
-                    new_status=MetricStatus.MANUALLY_EDITED.value,
-                    reviewer_id=reviewer_id,
-                    reviewer_email=reviewer_email,
-                    comments=notes or f"Manual override for {name}",
-                    conn=conn,
-                )
-            elif update.get("decision") == "APPROVE" and orig_m:
+            else:
+                # Saving corrections never approves the filing. It stays in the
+                # human-review queue until an auditor makes a final decision.
                 cursor.execute(
                     """
-                    UPDATE extracted_metrics 
-                    SET status = ?
-                    WHERE audit_id = ? AND name = ?
+                    UPDATE filing_audits
+                    SET status = ?, requires_human_review = 1
+                    WHERE id = ?
                     """,
-                    (MetricStatus.APPROVED.value, audit_id, name),
-                )
-                AuditLogRepository.append_log(
-                    audit_id=audit_id,
-                    action="METRIC_APPROVED",
-                    metric_name=name,
-                    previous_value=orig_m.value,
-                    new_value=orig_m.value,
-                    previous_status=orig_m.status,
-                    new_status=MetricStatus.APPROVED.value,
-                    reviewer_id=reviewer_id,
-                    reviewer_email=reviewer_email,
-                    comments="Metric verified against filing evidence.",
-                    conn=conn,
-                )
-            elif update.get("decision") == "REJECT" and orig_m:
-                AuditLogRepository.append_log(
-                    audit_id=audit_id,
-                    action="METRIC_REJECTED",
-                    metric_name=name,
-                    previous_value=orig_m.value,
-                    new_value=orig_m.value,
-                    previous_status=orig_m.status,
-                    new_status=MetricStatus.FLAGGED.value,
-                    reviewer_id=reviewer_id,
-                    reviewer_email=reviewer_email,
-                    comments=notes or f"Metric rejected during human review: {name}",
-                    conn=conn,
+                    (target_status, audit_id),
                 )
 
-        # Log overall audit decision
-        AuditLogRepository.append_log(
-            audit_id=audit_id,
-            action=f"AUDIT_{overall_status}",
-            previous_status=existing.status,
-            new_status=overall_status,
-            reviewer_id=reviewer_id,
-            reviewer_email=reviewer_email,
-            comments=comments or f"Overall filing decision marked as {overall_status}.",
-            conn=conn,
-        )
+            for update in metric_updates:
+                name = update.get("metric_name")
+                corrected = update.get("corrected_value")
+                notes = (update.get("reviewer_notes") or "").strip()
+                item_decision = (update.get("decision") or "").upper()
+                orig_m = metric_dict.get(name)
 
-        conn.commit()
-        conn.close()
+                if not orig_m:
+                    # Unknown metric names are rejected by the API before the
+                    # repository is called. Ignore defensively in case of a
+                    # legacy client.
+                    continue
+
+                if corrected is not None:
+                    try:
+                        numeric_corrected = float(corrected)
+                    except (TypeError, ValueError):
+                        raise ValueError(
+                            f"The corrected value for {name} must be numeric."
+                        )
+                    if not math.isfinite(numeric_corrected):
+                        raise ValueError(
+                            f"The corrected value for {name} must be a finite number."
+                        )
+                    if not notes:
+                        raise ValueError(
+                            f"A reason is required when correcting {name}."
+                        )
+
+                    context = (sec_context or {}).get(name) or {}
+                    context_note = _correction_context_note(
+                        context, orig_m.value, numeric_corrected
+                    )
+                    log_comment = f"{notes}. {context_note}".strip()
+
+                    # Preserve the first extracted value forever. Subsequent
+                    # corrections keep the same original while previous_value
+                    # records the value that was just replaced.
+                    cursor.execute(
+                        """
+                        UPDATE extracted_metrics
+                        SET value = ?,
+                            status = ?,
+                            validation_notes = ?,
+                            original_value = COALESCE(original_value, ?)
+                        WHERE audit_id = ? AND name = ?
+                        """,
+                        (
+                            numeric_corrected,
+                            MetricStatus.MANUALLY_EDITED.value,
+                            notes,
+                            orig_m.value,
+                            audit_id,
+                            name,
+                        ),
+                    )
+                    AuditLogRepository.append_log(
+                        audit_id=audit_id,
+                        action="METRIC_CORRECTED",
+                        metric_name=name,
+                        previous_value=orig_m.value,
+                        new_value=numeric_corrected,
+                        previous_status=orig_m.status,
+                        new_status=MetricStatus.MANUALLY_EDITED.value,
+                        reviewer_id=reviewer_id,
+                        reviewer_email=reviewer_email,
+                        comments=log_comment or f"Manual override for {name}",
+                        conn=conn,
+                    )
+                elif item_decision == "APPROVE":
+                    cursor.execute(
+                        """
+                        UPDATE extracted_metrics
+                        SET status = ?
+                        WHERE audit_id = ? AND name = ?
+                        """,
+                        (MetricStatus.APPROVED.value, audit_id, name),
+                    )
+                    AuditLogRepository.append_log(
+                        audit_id=audit_id,
+                        action="METRIC_APPROVED",
+                        metric_name=name,
+                        previous_value=orig_m.value,
+                        new_value=orig_m.value,
+                        previous_status=orig_m.status,
+                        new_status=MetricStatus.APPROVED.value,
+                        reviewer_id=reviewer_id,
+                        reviewer_email=reviewer_email,
+                        comments=notes or "Metric verified against filing evidence.",
+                        conn=conn,
+                    )
+                elif item_decision == "REJECT":
+                    cursor.execute(
+                        """
+                        UPDATE extracted_metrics
+                        SET status = ?
+                        WHERE audit_id = ? AND name = ?
+                        """,
+                        (MetricStatus.FLAGGED.value, audit_id, name),
+                    )
+                    AuditLogRepository.append_log(
+                        audit_id=audit_id,
+                        action="METRIC_REJECTED",
+                        metric_name=name,
+                        previous_value=orig_m.value,
+                        new_value=orig_m.value,
+                        previous_status=orig_m.status,
+                        new_status=MetricStatus.FLAGGED.value,
+                        reviewer_id=reviewer_id,
+                        reviewer_email=reviewer_email,
+                        comments=notes or f"Metric rejected during human review: {name}",
+                        conn=conn,
+                    )
+
+            action_by_decision = {
+                "APPROVE": "AUDIT_APPROVED",
+                "REJECT": "AUDIT_REJECTED",
+                "SAVE": "AUDIT_CORRECTIONS_SAVED",
+                "EDIT": "AUDIT_CORRECTIONS_SAVED",
+            }
+            default_comments = {
+                "APPROVE": "Filing approved after human review.",
+                "REJECT": "Filing rejected after human review.",
+                "SAVE": "Auditor corrections saved; filing remains pending review.",
+                "EDIT": "Auditor corrections saved; filing remains pending review.",
+            }
+            AuditLogRepository.append_log(
+                audit_id=audit_id,
+                action=action_by_decision[decision],
+                previous_status=existing.status,
+                new_status=target_status,
+                reviewer_id=reviewer_id,
+                reviewer_email=reviewer_email,
+                comments=reason or default_comments[decision],
+                conn=conn,
+            )
+
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
         return AuditRepository.get_audit(audit_id)
 
     @staticmethod

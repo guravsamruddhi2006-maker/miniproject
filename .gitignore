@@ -46,10 +46,14 @@ ENV/
 env.bak/
 venv.bak/
 
-# SQLite runtime journals (the database file itself is tracked project data)
+# Local SQLite database and journals (created at runtime; see README)
+backend/auditor.db
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Uploaded filings are local runtime data, never source
+backend/uploads/
 
 # Environment Variables and credentials (never commit actual values)
 .env

@@ -12,6 +12,8 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.services.document_identity import extract_document_identity
+
 # Upload limit. ``app.core.config`` carries the full Phase 5 configuration, so
 # the parser reads the same environment variable directly to keep this module
 # self-contained for the Phase 4 commit.
@@ -390,6 +392,23 @@ def _apply_scale(
 
 
 def _candidate_confidence(line: str, full_text: str) -> float:
+    """
+    Deterministic extraction-confidence heuristic.
+
+    This is **not** a trained probability, a financial-correctness score, or an
+    SEC-accuracy measure. It starts from a fixed parsing prior (0.88) and only
+    adjusts for document signals that make a line more or less likely to be a
+    genuine financial-statement line:
+
+    * +0.04 when the line carries a currency symbol,
+    * +0.02 when the document is a consolidated statement,
+    * -0.12 when the line is marked unaudited,
+    * -0.12 when the line is marked estimated or comes from a footnote.
+
+    The result is clamped to 0.50..0.99. A value such as 0.92 therefore means
+    "the parser found a strong statement line", not "the number is 92%
+    financially correct".
+    """
     confidence = 0.88
     if any(symbol in line for symbol in CURRENCY_SYMBOLS):
         confidence += 0.04
@@ -547,6 +566,7 @@ def extract_document(
         "page_count": len(pages),
         "text_preview": full_text.strip()[:2000],
         "character_count": len(full_text),
+        "identity": extract_document_identity(full_text, metrics),
     }
 
 

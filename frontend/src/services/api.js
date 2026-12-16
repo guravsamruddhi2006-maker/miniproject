@@ -116,6 +116,79 @@ export async function request(endpoint, options = {}) {
   }
 }
 
+/**
+ * Parses the download filename out of a `Content-Disposition` header.
+ *
+ * Supports both `filename="..."` and the RFC 5987 `filename*=UTF-8''...`
+ * form, and falls back to a caller-supplied default.
+ */
+export function filenameFromDisposition(disposition, fallback) {
+  if (!disposition) return fallback
+
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)
+  if (encoded && encoded[1]) {
+    try {
+      return decodeURIComponent(encoded[1].trim())
+    } catch {
+      // Malformed percent-encoding: fall through to the plain filename.
+    }
+  }
+
+  const plain = /filename="?([^";]+)"?/i.exec(disposition)
+  if (plain && plain[1]) return plain[1].trim()
+
+  return fallback
+}
+
+/**
+ * Fetches a binary download (PDF/CSV) with the same auth and error handling as
+ * `request`, and returns the blob plus the filename advertised by the server.
+ */
+export async function requestFile(endpoint, fallbackName = 'download') {
+  const token =
+    typeof window !== 'undefined' ? window.localStorage.getItem('token') : null
+
+  let response
+  try {
+    response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+  } catch {
+    throw new Error(
+      'Unable to reach the server. Please check your connection and try again.',
+    )
+  }
+
+  if (response.status === 401) {
+    handleUnauthorized()
+  }
+
+  if (!response.ok) {
+    let payload = null
+    try {
+      payload = await response.json()
+    } catch {
+      // Response had no JSON body; fall back to the HTTP status text.
+    }
+
+    throw new Error(
+      buildErrorMessage(
+        payload,
+        response.statusText || `Request failed with status ${response.status}`,
+      ),
+    )
+  }
+
+  const blob = await response.blob()
+  return {
+    blob,
+    filename: filenameFromDisposition(
+      response.headers?.get?.('content-disposition'),
+      fallbackName,
+    ),
+  }
+}
+
 export const api = {
   auth: {
     login: (email, password) =>
@@ -152,5 +225,15 @@ export const api = {
         body: JSON.stringify(payload),
       }),
     history: () => request('/audit/history'),
+    exportPdf: (id) =>
+      requestFile(
+        `/audit/${id}/export/pdf`,
+        `financial-audit-report-${id}.pdf`,
+      ),
+    exportCsv: (id) =>
+      requestFile(
+        `/audit/${id}/export/csv`,
+        `financial-audit-metrics-${id}.csv`,
+      ),
   },
 }

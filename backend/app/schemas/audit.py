@@ -57,14 +57,21 @@ class AuditCreate(BaseModel):
 
 class HumanReviewDecision(str, Enum):
     APPROVE = "APPROVE"
+    # ``EDIT`` is kept for backwards compatibility. It stages corrections and
+    # leaves the audit in PENDING_REVIEW; it is not an approval.
     EDIT = "EDIT"
+    SAVE = "SAVE"
     REJECT = "REJECT"
 
 
 class MetricReviewItem(BaseModel):
     metric_name: str
     decision: HumanReviewDecision
-    corrected_value: Optional[float] = None
+    corrected_value: Optional[float] = Field(
+        default=None,
+        allow_inf_nan=False,
+        description="Auditor-corrected value. Must be a finite number.",
+    )
     reviewer_notes: Optional[str] = None
 
 
@@ -107,12 +114,29 @@ class XBRLReconciliationItem(BaseModel):
     status: str
     verified: bool
     unit: Optional[str] = "USD"
+    # Comparability diagnostics. ``comparable`` is true only when the value,
+    # period, unit, and scale were verified before variance was calculated.
+    comparable: bool = False
+    concept: Optional[str] = None
+    fact_type: Optional[str] = None
+    reference_period_end: Optional[str] = None
+    # Filing-level provenance for a matched official fact.
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    fiscal_year: Optional[int] = None
+    fiscal_period: Optional[str] = None
+    filing_form: Optional[str] = None
+    accession_number: Optional[str] = None
+    filing_date: Optional[str] = None
+    xbrl_unit: Optional[str] = None
+    reason: Optional[str] = None
 
 
 class XBRLReconciliationResponse(BaseModel):
     ticker: str
     year: int
     overall_accuracy_percentage: Optional[float] = None
+    accuracy_method: Optional[str] = None
     total_metrics_compared: int = 0
     # Compatibility aliases for Phase 5 consumers.
     matched_metrics_count: int = 0
@@ -122,6 +146,47 @@ class XBRLReconciliationResponse(BaseModel):
     )
     data_available: bool = False
     source: str = "UNAVAILABLE"
+    unavailable_reason: Optional[str] = None
+    # Comparability metadata. A PDF is only reconciled against a verified
+    # reference company and reporting period.
+    comparison_allowed: bool = False
+    comparison_status: str = "UNAVAILABLE"
+    verification_status: str = "UNAVAILABLE"
+    verification_source: Optional[str] = None
+    reference_company: Optional[str] = None
+    reference_company_official: Optional[str] = None
+    reference_ticker: Optional[str] = None
+    reference_year: Optional[int] = None
+    reference_cik: Optional[str] = None
+    reference_period_end: Optional[str] = None
+    reference_source: Optional[str] = None
+    document_company_name: Optional[str] = None
+
+
+class DocumentIdentity(BaseModel):
+    """Company and reporting identity extracted from an uploaded PDF."""
+
+    company_name: Optional[str] = None
+    entity_id: Optional[str] = None
+    cik: Optional[str] = None
+    ticker: Optional[str] = None
+    # Provenance of the identity fields. "DOCUMENT" means the value was
+    # printed in the PDF; "SEC_RESOLVED" means it was resolved from the
+    # verified SEC registrant and is not document-extracted.
+    ticker_source: Optional[str] = None
+    cik_source: Optional[str] = None
+    reporting_year: Optional[int] = None
+    period_end: Optional[str] = None
+    period_end_raw: Optional[str] = None
+    currency: Optional[str] = None
+    # Presentation scale stated by the document, e.g. "millions" or "thousands".
+    scale: Optional[str] = None
+    reference_ticker: Optional[str] = None
+    reference_year: Optional[int] = None
+    reference_cik: Optional[str] = None
+    reference_company: Optional[str] = None
+    reference_source: str = "UNAVAILABLE"
+    comparison_allowed: bool = False
     unavailable_reason: Optional[str] = None
 
 
@@ -135,11 +200,15 @@ class AuditResponse(BaseModel):
     status: AuditStatus
     requires_human_review: bool
     confidence_overall: float
+    # How the extraction confidence was produced. It is a rule-based document
+    # parsing signal, not a financial-correctness or SEC-accuracy score.
+    confidence_method: str = "rule_based_document_extraction_v1"
     xbrl_accuracy: Optional[float] = None
     document_id: Optional[int] = None
     document_filename: Optional[str] = None
     document_page_count: Optional[int] = None
     document_text_preview: Optional[str] = None
+    document_identity: Optional[DocumentIdentity] = None
     metrics: List[ExtractedMetric] = Field(default_factory=list)
     logs: List[AuditLogResponse] = Field(default_factory=list)
     created_at: Optional[datetime] = None

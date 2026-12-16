@@ -46,20 +46,32 @@ describe('DashboardPage', () => {
         confidence_overall: 0.8,
         xbrl_accuracy: 100,
       },
+      {
+        id: 3,
+        ticker: 'TSLA',
+        year: 2023,
+        filing_type: '10-K',
+        status: 'REJECTED',
+        confidence_overall: 0.8,
+      },
     ])
 
     renderDashboard()
 
     expect(await screen.findByText('AAPL (2023 10-K)')).toBeInTheDocument()
     expect(screen.getByText('MSFT (2023 10-K)')).toBeInTheDocument()
-    expect(screen.getByText('View All (2)')).toBeInTheDocument()
+    expect(screen.getByText('View All (3)')).toBeInTheDocument()
     expect(screen.getByText('95.0%')).toBeInTheDocument()
     expect(screen.getByText('Status: Pending Review')).toBeInTheDocument()
     expect(
       screen.getByText('Pending Human Review').parentElement,
     ).toHaveTextContent('1')
+    expect(screen.getByText(/Awaiting auditor action/i)).toBeInTheDocument()
     expect(
       screen.getByText('Approved & Finalized').parentElement,
+    ).toHaveTextContent('1')
+    expect(
+      screen.getByText('Rejected & Finalized').parentElement,
     ).toHaveTextContent('1')
   })
 

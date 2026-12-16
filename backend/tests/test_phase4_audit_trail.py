@@ -98,7 +98,9 @@ def test_repeated_reviews_append_and_never_overwrite_history():
     first = client.post(
         f"/api/audit/{audit['id']}/review",
         json={
-            "overall_decision": "APPROVE",
+            # Saving corrections keeps the filing in PENDING_REVIEW. The audit
+            # is finalised by the second review.
+            "overall_decision": "SAVE",
             "metric_updates": [
                 {
                     "metric_name": "Net Income",
@@ -111,6 +113,7 @@ def test_repeated_reviews_append_and_never_overwrite_history():
         headers=headers,
     )
     assert first.status_code == 200
+    assert first.json()["status"] == "PENDING_REVIEW"
     logs_after_first = _logs(headers, audit["id"])
     first_log_ids = {log["id"] for log in logs_after_first}
 

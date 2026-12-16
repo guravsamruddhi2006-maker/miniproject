@@ -1,15 +1,23 @@
 import React, { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Building2, Calendar, FileText, Play, Sparkles, AlertCircle, Loader2, UploadCloud, FileCheck2 } from 'lucide-react'
+import { Building2, Calendar, FileText, Play, Sparkles, AlertCircle, Loader2, UploadCloud, FileCheck2, ShieldCheck } from 'lucide-react'
 import { api } from '../services/api'
 
 export default function AuditNewPage() {
   const navigate = useNavigate()
   const [activeTab, setActiveTab] = useState('ticker') // 'ticker' | 'upload'
-  const [ticker, setTicker] = useState('AAPL')
-  const [year, setYear] = useState('2023')
-  const [filingType, setFilingType] = useState('10-K')
+
+  // Direct EDGAR intake state. These values are only ever sent to
+  // POST /audit/create. The PDF upload workflow must not inherit them.
+  const [edgarTicker, setEdgarTicker] = useState('AAPL')
+  const [edgarYear, setEdgarYear] = useState('2023')
+  const [edgarFilingType, setEdgarFilingType] = useState('10-K')
+
+  // PDF upload state. Company and reporting period are read from the document,
+  // so this tab deliberately has no ticker or year fields.
+  const [uploadFilingType, setUploadFilingType] = useState('10-K')
   const [selectedFile, setSelectedFile] = useState(null)
+
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState('')
 
@@ -19,6 +27,10 @@ export default function AuditNewPage() {
     { ticker: 'TSLA', label: 'Tesla, Inc.', defaultYear: '2023' },
     { ticker: 'NVDA', label: 'NVIDIA Corp.', defaultYear: '2024' },
   ]
+
+  const isUploadTab = activeTab === 'upload'
+  const filingType = isUploadTab ? uploadFilingType : edgarFilingType
+  const setFilingType = isUploadTab ? setUploadFilingType : setEdgarFilingType
 
   const handleFileChange = (e) => {
     const file = e.target.files[0]
@@ -44,7 +56,7 @@ export default function AuditNewPage() {
     setIsSubmitting(true)
     try {
       let audit
-      if (activeTab === 'upload') {
+      if (isUploadTab) {
         if (!selectedFile) {
           setError('Please select a PDF financial filing to upload.')
           setIsSubmitting(false)
@@ -52,13 +64,12 @@ export default function AuditNewPage() {
         }
         const formData = new FormData()
         formData.append('file', selectedFile)
-        formData.append('ticker', ticker)
-        formData.append('year', year)
-        formData.append('filing_type', filingType)
+        formData.append('filing_type', uploadFilingType)
+        // Intentionally no ticker/year: the PDF is the source of truth.
 
         audit = await api.audit.uploadPdf(formData)
       } else {
-        audit = await api.audit.create(ticker, year, filingType)
+        audit = await api.audit.create(edgarTicker, edgarYear, edgarFilingType)
       }
       navigate(`/audit/review?id=${audit.id}`)
     } catch (err) {
@@ -112,7 +123,7 @@ export default function AuditNewPage() {
         )}
 
         <form onSubmit={handleSubmit} className="space-y-6">
-          {activeTab === 'upload' && (
+          {isUploadTab && (
             <div className="space-y-2">
               <label className="block text-sm font-semibold text-slate-700">
                 Upload Corporate Filing (PDF)
@@ -148,66 +159,78 @@ export default function AuditNewPage() {
               <p className="text-[11px] text-slate-500">
                 Text-based PDFs only. Scanned or image-only filings are rejected because OCR is not implemented.
               </p>
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg flex items-start space-x-2 text-[11px] text-slate-600">
+                <ShieldCheck className="w-4 h-4 shrink-0 text-brand-600 mt-0.5" />
+                <span>
+                  Company name, reporting period, and currency are read from the uploaded
+                  document. No ticker or fiscal year is required, and SEC reconciliation
+                  runs only when the document identifies a verified reference company.
+                </span>
+              </div>
             </div>
           )}
 
-          <div>
-            <label className="block text-sm font-semibold text-slate-700 mb-2">Company Information</label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
-              {quickPicks.map((pick) => (
-                <button
-                  type="button"
-                  key={pick.ticker}
-                  onClick={() => {
-                    setTicker(pick.ticker)
-                    setYear(pick.defaultYear)
-                  }}
-                  className={`p-3 rounded-lg border text-left transition-colors ${
-                    ticker === pick.ticker
-                      ? 'border-brand-600 bg-brand-50 text-brand-900 ring-1 ring-brand-500'
-                      : 'border-slate-200 hover:border-slate-300 text-slate-700'
-                  }`}
-                >
-                  <div className="font-bold text-sm">{pick.ticker}</div>
-                  <div className="text-[11px] text-slate-500 truncate">{pick.label}</div>
-                </button>
-              ))}
-            </div>
-
-            <div className="relative rounded-lg shadow-sm">
-              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                <Building2 className="w-5 h-5" />
-              </div>
-              <input
-                type="text"
-                value={ticker}
-                onChange={(e) => setTicker(e.target.value.toUpperCase())}
-                placeholder="Or enter any ticker (e.g. AAPL, MSFT, TSLA, NVDA)"
-                className="block w-full pl-10 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm font-semibold text-slate-900 uppercase focus:ring-brand-500 focus:border-brand-500"
-                required
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {!isUploadTab && (
             <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-2">Fiscal Year</label>
+              <label className="block text-sm font-semibold text-slate-700 mb-2">Company Information</label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
+                {quickPicks.map((pick) => (
+                  <button
+                    type="button"
+                    key={pick.ticker}
+                    onClick={() => {
+                      setEdgarTicker(pick.ticker)
+                      setEdgarYear(pick.defaultYear)
+                    }}
+                    className={`p-3 rounded-lg border text-left transition-colors ${
+                      edgarTicker === pick.ticker
+                        ? 'border-brand-600 bg-brand-50 text-brand-900 ring-1 ring-brand-500'
+                        : 'border-slate-200 hover:border-slate-300 text-slate-700'
+                    }`}
+                  >
+                    <div className="font-bold text-sm">{pick.ticker}</div>
+                    <div className="text-[11px] text-slate-500 truncate">{pick.label}</div>
+                  </button>
+                ))}
+              </div>
+
               <div className="relative rounded-lg shadow-sm">
                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                  <Calendar className="w-5 h-5" />
+                  <Building2 className="w-5 h-5" />
                 </div>
-                <select
-                  value={year}
-                  onChange={(e) => setYear(e.target.value)}
-                  className="block w-full pl-10 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm text-slate-900 focus:ring-brand-500 focus:border-brand-500"
-                >
-                  <option value="2024">2024 (Annual 10-K)</option>
-                  <option value="2023">2023 (Annual 10-K)</option>
-                  <option value="2022">2022 (Annual 10-K)</option>
-                  <option value="2021">2021 (Annual 10-K)</option>
-                </select>
+                <input
+                  type="text"
+                  value={edgarTicker}
+                  onChange={(e) => setEdgarTicker(e.target.value.toUpperCase())}
+                  placeholder="Or enter any ticker (e.g. AAPL, MSFT, TSLA, NVDA)"
+                  className="block w-full pl-10 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm font-semibold text-slate-900 uppercase focus:ring-brand-500 focus:border-brand-500"
+                  required
+                />
               </div>
             </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {!isUploadTab && (
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-2">Fiscal Year</label>
+                <div className="relative rounded-lg shadow-sm">
+                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                    <Calendar className="w-5 h-5" />
+                  </div>
+                  <select
+                    value={edgarYear}
+                    onChange={(e) => setEdgarYear(e.target.value)}
+                    className="block w-full pl-10 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm text-slate-900 focus:ring-brand-500 focus:border-brand-500"
+                  >
+                    <option value="2024">2024 (Annual 10-K)</option>
+                    <option value="2023">2023 (Annual 10-K)</option>
+                    <option value="2022">2022 (Annual 10-K)</option>
+                    <option value="2021">2021 (Annual 10-K)</option>
+                  </select>
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="block text-sm font-semibold text-slate-700 mb-2">Filing Type</label>
@@ -233,7 +256,9 @@ export default function AuditNewPage() {
               <span>Multi-Layer Automated Validation</span>
             </div>
             <p className="text-brand-700">
-              The agent extracts the financial metrics it can find, verifies the Balance Sheet equation (Assets = Liabilities + Equity), tests YoY volatility, and performs ground-truth cross-checks against SEC EDGAR XBRL facts. Missing metrics are reported as unavailable rather than invented.
+              {isUploadTab
+                ? 'The agent extracts the financial metrics it can find, verifies the Balance Sheet equation (Assets = Liabilities + Equity), and tests YoY volatility. SEC XBRL reconciliation is only attempted when the document itself identifies a verified reference company and reporting period. Missing or unverified values are reported as unavailable rather than invented.'
+                : 'The agent extracts the financial metrics it can find, verifies the Balance Sheet equation (Assets = Liabilities + Equity), tests YoY volatility, and performs ground-truth cross-checks against SEC EDGAR XBRL facts. Missing metrics are reported as unavailable rather than invented.'}
             </p>
           </div>
 
@@ -245,12 +270,12 @@ export default function AuditNewPage() {
             {isSubmitting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Extracting, Validating, and Reconciling with XBRL...</span>
+                <span>{isUploadTab ? 'Extracting Document Identity and Metrics...' : 'Extracting, Validating, and Reconciling with XBRL...'}</span>
               </>
             ) : (
               <>
                 <Play className="w-4 h-4" />
-                <span>{activeTab === 'upload' ? 'Process Document & Run Audit' : 'Launch Agent Audit'}</span>
+                <span>{isUploadTab ? 'Process Document & Run Audit' : 'Launch Agent Audit'}</span>
               </>
             )}
           </button>
