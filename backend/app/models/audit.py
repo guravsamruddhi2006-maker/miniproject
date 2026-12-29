@@ -3,6 +3,7 @@ FilingAudit, ExtractedMetric, AuditLog, and Document models for SQLite persisten
 """
 from datetime import datetime
 from typing import List, Optional
+from app.core.time_utils import ensure_utc, utc_now
 from app.schemas.audit import AuditStatus, MetricStatus
 
 
@@ -77,7 +78,7 @@ class AuditLogModel:
         self.reviewer_id = reviewer_id
         self.reviewer_email = reviewer_email
         self.comments = comments
-        self.created_at = created_at or datetime.utcnow()
+        self.created_at = ensure_utc(created_at) if created_at is not None else utc_now()
 
     def to_dict(self):
         return {
@@ -116,7 +117,7 @@ class DocumentModel:
         self.file_size = file_size
         self.mime_type = mime_type
         self.audit_id = audit_id
-        self.uploaded_at = uploaded_at or datetime.utcnow()
+        self.uploaded_at = ensure_utc(uploaded_at) if uploaded_at is not None else utc_now()
         self.page_count = page_count
         self.text_preview = text_preview
         self.identity = identity
@@ -172,8 +173,8 @@ class FilingAudit:
         # Identity extracted from the full document at intake. ``None`` for
         # Direct EDGAR audits and for legacy rows that predate persistence.
         self.document_identity = document_identity
-        self.created_at = created_at or datetime.utcnow()
-        self.reviewed_at = reviewed_at
+        self.created_at = ensure_utc(created_at) if created_at is not None else utc_now()
+        self.reviewed_at = ensure_utc(reviewed_at) if reviewed_at is not None else None
         self.reviewer_id = reviewer_id
         self.metrics: List[ExtractedMetricModel] = []
         self.logs: List[AuditLogModel] = []

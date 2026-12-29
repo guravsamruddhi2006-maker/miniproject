@@ -160,3 +160,89 @@ def test_storage_ticker_uses_document_identity_when_unverified():
 
     empty = extract_document_identity("")
     assert storage_ticker(empty, build_reference(empty)) == "UNRESOLVED"
+
+
+SEC_COVER_APPLE = """UNITED STATES
+SECURITIES AND EXCHANGE COMMISSION
+Washington, D.C. 20549
+FORM 10-K
+(Mark One)
+ANNUAL REPORT PURSUANT TO SECTION 13 OR 15(d) OF THE SECURITIES EXCHANGE ACT OF 1934
+For the fiscal year ended September 26, 2026
+or
+TRANSITION REPORT PURSUANT TO SECTION 13 OR 15(d) OF THE SECURITIES EXCHANGE ACT OF 1934
+For the transition period from ___ to ___
+Commission File Number: 001-36743
+Apple Inc.
+(Exact name of registrant as specified in its charter)
+California 94-2404110
+Securities registered pursuant to Section 12(b) of the Act:
+Title of each class Trading Symbol(s) Name of each exchange on which registered
+Common Stock, $0.00001 par value per share AAPL The Nasdaq Stock Market LLC
+"""
+
+SEC_COVER_TESLA = """UNITED STATES
+SECURITIES AND EXCHANGE COMMISSION
+Washington, D.C. 20549
+FORM 10-K
+ANNUAL REPORT PURSUANT TO SECTION 13 OR 15(d) OF THE SECURITIES EXCHANGE ACT OF 1934
+For the fiscal year ended December 31, 2025
+Tesla, Inc.
+(Exact name of registrant as specified in its charter)
+Delaware 91-2197729
+Title of each class Trading Symbol Name of exchange on which registered
+Common Stock TSLA The Nasdaq Global Select Market
+Registrant named therein.
+Portions of the registrant's definitive proxy statement are incorporated herein by reference.
+"""
+
+
+def test_sec_cover_share_class_row_and_annual_period():
+    identity = extract_document_identity(SEC_COVER_APPLE)
+    reference = build_reference(identity)
+
+    assert identity["company_name"] == "Apple Inc."
+    # The "Trading Symbol(s)" column heading must never become a ticker; the
+    # share-class row on the cover carries the real symbol.
+    assert identity["ticker"] == "AAPL"
+    assert identity["period_type"] == "annual"
+    assert identity["period_months"] == 12
+    assert identity["period_end"] == "2026-09-26"
+    assert identity["reporting_year"] == 2026
+    assert reference["comparison_allowed"] is True
+    assert reference["ticker"] == "AAPL"
+    assert reference["cik"] == "0000320193"
+
+
+def test_sec_cover_named_therein_is_not_company_name_or_ticker():
+    identity = extract_document_identity(SEC_COVER_TESLA)
+    reference = build_reference(identity)
+
+    assert identity["company_name"] == "Tesla, Inc."
+    assert identity["ticker"] == "TSLA"
+    assert identity["period_type"] == "annual"
+    assert identity["period_months"] == 12
+    assert identity["period_end"] == "2025-12-31"
+    assert identity["reporting_year"] == 2025
+    assert reference["comparison_allowed"] is True
+    assert reference["ticker"] == "TSLA"
+    assert reference["cik"] == "0001318605"
+
+
+def test_quarterly_cover_reports_quarterly_period():
+    text = """UNITED STATES
+SECURITIES AND EXCHANGE COMMISSION
+Washington, D.C. 20549
+FORM 10-Q
+QUARTERLY REPORT PURSUANT TO SECTION 13 OR 15(d) OF THE SECURITIES EXCHANGE ACT OF 1934
+For the quarterly period ended March 31, 2026
+Commission File Number: 001-36743
+Apple Inc.
+(Exact name of registrant as specified in its charter)
+"""
+    identity = extract_document_identity(text)
+
+    assert identity["company_name"] == "Apple Inc."
+    assert identity["period_type"] == "quarterly"
+    assert identity["period_months"] == 3
+    assert identity["period_end"] == "2026-03-31"

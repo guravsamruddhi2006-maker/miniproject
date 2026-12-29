@@ -111,25 +111,40 @@ class XBRLReconciliationItem(BaseModel):
     difference: Optional[float] = 0.0
     percentage_diff: Optional[float] = 0.0
     variance_percentage: Optional[float] = 0.0
+    # Legacy internal status kept for existing consumers.
     status: str
+    # Canonical user-facing status: MATCH, MISMATCH, NOT_COMPARABLE, UNAVAILABLE.
+    canonical_status: Optional[str] = None
+    display_status: Optional[str] = None
     verified: bool
     unit: Optional[str] = "USD"
+    extracted_unit: Optional[str] = None
+    unit_label: Optional[str] = None
+    currency: Optional[str] = None
     # Comparability diagnostics. ``comparable`` is true only when the value,
     # period, unit, and scale were verified before variance was calculated.
     comparable: bool = False
     concept: Optional[str] = None
+    taxonomy: Optional[str] = None
+    fact_source: Optional[str] = None
     fact_type: Optional[str] = None
     reference_period_end: Optional[str] = None
+    reporting_period: Optional[str] = None
+    extracted_period: Optional[str] = None
     # Filing-level provenance for a matched official fact.
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     fiscal_year: Optional[int] = None
     fiscal_period: Optional[str] = None
+    fiscal_period_label: Optional[str] = None
     filing_form: Optional[str] = None
     accession_number: Optional[str] = None
     filing_date: Optional[str] = None
     xbrl_unit: Optional[str] = None
+    derived_from: Optional[List[str]] = None
+    sign_normalised: Optional[bool] = None
     reason: Optional[str] = None
+    explanation: Optional[str] = None
 
 
 class XBRLReconciliationResponse(BaseModel):
@@ -159,8 +174,18 @@ class XBRLReconciliationResponse(BaseModel):
     reference_year: Optional[int] = None
     reference_cik: Optional[str] = None
     reference_period_end: Optional[str] = None
+    reference_period_type: Optional[str] = None
+    reference_period_months: Optional[int] = None
+    reference_currency: Optional[str] = None
     reference_source: Optional[str] = None
     document_company_name: Optional[str] = None
+    # Verified SEC identity aliases (all None unless verification succeeded).
+    verified_company_name: Optional[str] = None
+    verified_ticker: Optional[str] = None
+    verified_cik: Optional[str] = None
+    # Reason the live SEC request failed when an offline cached snapshot was
+    # used instead. Never set for live results.
+    live_fetch_error: Optional[str] = None
 
 
 class DocumentIdentity(BaseModel):
@@ -178,6 +203,8 @@ class DocumentIdentity(BaseModel):
     reporting_year: Optional[int] = None
     period_end: Optional[str] = None
     period_end_raw: Optional[str] = None
+    period_type: Optional[str] = None
+    period_months: Optional[int] = None
     currency: Optional[str] = None
     # Presentation scale stated by the document, e.g. "millions" or "thousands".
     scale: Optional[str] = None

@@ -29,18 +29,126 @@ import {
 } from '../utils/review'
 import { statusLabel } from '../utils/status'
 import { saveBlob } from '../utils/download'
+import { formatLocalTimestamp } from '../utils/time'
 
 const formatXbrlValue = (value, unit) => {
   if (value === null || value === undefined || Number.isNaN(Number(value))) {
     return '—'
   }
   const numeric = Number(value)
-  const isPerShare =
-    typeof unit === 'string' && unit.toLowerCase().includes('share')
+  const unitText = typeof unit === 'string' ? unit.toLowerCase() : ''
+  const isPerShare = unitText.includes('/share') || unitText.includes('per share')
+  const isShareCount = !isPerShare && unitText.includes('share')
+  if (isShareCount) {
+    return numeric.toLocaleString(undefined, { maximumFractionDigits: 2 })
+  }
   if (isPerShare) return `$${numeric.toFixed(2)}`
   if (Math.abs(numeric) >= 1e9) return `$${(numeric / 1e9).toFixed(2)}B`
   if (Math.abs(numeric) >= 1e6) return `$${(numeric / 1e6).toFixed(2)}M`
   return `$${numeric.toLocaleString()}`
+}
+
+// Generic cover-page placeholders must never be rendered as a verified ticker.
+const PLACEHOLDER_TICKERS = new Set([
+  'NAME',
+  'COMPANY',
+  'CORPORATION',
+  'CORP',
+  'INC',
+  'LTD',
+  'TICKER',
+  'SYMBOL',
+  'STOCK',
+  'EXCHANGE',
+  'MARKET',
+  'ISSUER',
+  'REGISTRANT',
+  'SECURITY',
+  'COMMON',
+  'CLASS',
+  'SHARES',
+  'SHARE',
+  'NONE',
+  'NULL',
+  'TBD',
+  'NA',
+])
+
+const safeTicker = (value) => {
+  if (value === null || value === undefined) return null
+  const cleaned = String(value).trim()
+  if (!cleaned) return null
+  return PLACEHOLDER_TICKERS.has(cleaned.toUpperCase()) ? null : cleaned
+}
+
+const canonicalItemStatus = (item) => {
+  const direct = item?.canonical_status || item?.display_status
+  if (direct) return direct
+  const legacy = item?.status
+  if (legacy === 'EXACT_MATCH' || legacy === 'WITHIN_TOLERANCE') return 'MATCH'
+  if (legacy === 'MINOR_DISCREPANCY' || legacy === 'DISCREPANCY') return 'MISMATCH'
+  if (legacy === 'NOT_COMPARABLE') return 'NOT_COMPARABLE'
+  if (legacy === 'NO_XBRL_REFERENCE') return 'UNAVAILABLE'
+  if (['MATCH', 'MISMATCH', 'NOT_COMPARABLE', 'UNAVAILABLE'].includes(legacy)) {
+    return legacy
+  }
+  return 'UNAVAILABLE'
+}
+
+const itemStatusClasses = {
+  MATCH: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  MISMATCH: 'bg-red-50 text-red-700 border-red-200',
+  NOT_COMPARABLE: 'bg-amber-50 text-amber-800 border-amber-200',
+  UNAVAILABLE: 'bg-slate-100 text-slate-600 border-slate-300 border-dashed',
+}
+
+const itemRowClasses = {
+  MATCH: 'hover:bg-slate-50',
+  MISMATCH: 'bg-red-50/40 hover:bg-red-50/70',
+  NOT_COMPARABLE: 'bg-amber-50/30 hover:bg-amber-50/60',
+  UNAVAILABLE: 'bg-slate-50/80 hover:bg-slate-100/80',
+}
+
+const itemExplanation = (item) => {
+  if (item?.explanation) return item.explanation
+  if (item?.reason) return item.reason
+  const canonical = canonicalItemStatus(item)
+  if (canonical === 'MATCH') {
+    return 'Extracted PDF value matches the SEC XBRL fact within tolerance.'
+  }
+  if (canonical === 'MISMATCH') {
+    return 'Extracted PDF value differs from the SEC XBRL fact.'
+  }
+  if (canonical === 'NOT_COMPARABLE') {
+    return 'The extracted metric and SEC XBRL fact are not comparable.'
+  }
+  return 'No official SEC XBRL fact is available for this metric and period.'
+}
+
+const currencyFromUnit = (unit) => {
+  if (!unit) return null
+  const upper = String(unit).toUpperCase()
+  const match = upper.match(/\b(USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR)\b/)
+  return match ? match[1] : null
+}
+
+const itemUnitLabel = (item) =>
+  item?.unit_label ||
+  item?.xbrl_unit ||
+  item?.extracted_unit ||
+  item?.unit ||
+  null
+
+const itemCurrency = (item) =>
+  item?.currency || currencyFromUnit(item?.xbrl_unit || item?.unit)
+
+const formatFactSource = (source) => {
+  if (!source) return null
+  if (source === 'SEC_EDGAR_LIVE' || source === 'SEC_EDGAR') return 'SEC EDGAR (live)'
+  if (source === 'SEC_EDGAR_CACHED' || source === 'SEC_EDGAR_CURATED') {
+    return 'Cached snapshot (not live)'
+  }
+  return source
 }
 
 const formatVariance = (value) => {
@@ -107,7 +215,7 @@ const verificationSourceLabel = (source) => {
     return 'SEC EDGAR (live company facts API)'
   }
   if (source === 'SEC_EDGAR_CACHED' || source === 'SEC_EDGAR_CURATED') {
-    return 'SEC EDGAR (verified official snapshot)'
+    return 'SEC EDGAR (cached snapshot — not live)'
   }
   return source
 }
@@ -375,12 +483,13 @@ export default function AuditReviewPage() {
   // default company.
   const auditCompanyName = hasDocumentIdentity
     ? documentIdentity?.company_name || 'Not found in document'
-    : audit?.ticker
+    : safeTicker(audit?.ticker) || 'Company not identified'
   const auditYear = hasDocumentIdentity
     ? documentIdentity?.reporting_year
     : audit?.year
   const auditPeriodLabel = auditYear ? auditYear : 'Year not identified'
-  const tickerSourceLabel = documentIdentity?.ticker
+  const documentTicker = safeTicker(documentIdentity?.ticker)
+  const tickerSourceLabel = documentTicker
     ? 'Printed in document'
     : documentIdentity?.ticker_source === 'SEC_RESOLVED'
       ? 'Resolved from verified SEC registrant'
@@ -400,6 +509,15 @@ export default function AuditReviewPage() {
     xbrlReport?.comparison_allowed === true &&
     Boolean(xbrlReport?.reference_cik) &&
     xbrlReport?.verification_status !== 'NAME_MISMATCH'
+  const verifiedCompany =
+    xbrlReport?.verified_company_name ||
+    xbrlReport?.reference_company_official ||
+    xbrlReport?.reference_company ||
+    null
+  const verifiedTicker = safeTicker(
+    xbrlReport?.verified_ticker || xbrlReport?.reference_ticker,
+  )
+  const verifiedCik = xbrlReport?.verified_cik || xbrlReport?.reference_cik || null
   const verificationSource =
     verificationSourceLabel(xbrlReport?.verification_source) ||
     verificationSourceLabel(xbrlReport?.source)
@@ -723,7 +841,7 @@ export default function AuditReviewPage() {
               <div>
                 <dt className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Ticker in document</dt>
                 <dd className="text-slate-900 font-medium">
-                  {identityValue(documentIdentity?.ticker)}
+                  {identityValue(documentTicker)}
                   {tickerSourceLabel && (
                     <span className="block text-[11px] font-normal text-slate-500">
                       {tickerSourceLabel}
@@ -817,9 +935,9 @@ export default function AuditReviewPage() {
                 </p>
                 <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-3 text-sm">
                   <div>
-                    <dt className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Official company</dt>
+                    <dt className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Verified company</dt>
                     <dd className="text-slate-900 font-medium">
-                      {xbrlReport?.reference_company_official || xbrlReport?.reference_company || '—'}
+                      {verifiedCompany || '—'}
                     </dd>
                   </div>
                   <div>
@@ -829,12 +947,12 @@ export default function AuditReviewPage() {
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Ticker</dt>
-                    <dd className="text-slate-900 font-medium">{xbrlReport?.reference_ticker || '—'}</dd>
+                    <dt className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Verified ticker</dt>
+                    <dd className="text-slate-900 font-medium">{verifiedTicker || '—'}</dd>
                   </div>
                   <div>
-                    <dt className="text-xs font-semibold text-slate-500 uppercase tracking-wider">SEC CIK</dt>
-                    <dd className="text-slate-900 font-medium font-mono text-xs">{xbrlReport?.reference_cik || '—'}</dd>
+                    <dt className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Verified SEC CIK</dt>
+                    <dd className="text-slate-900 font-medium font-mono text-xs">{verifiedCik || '—'}</dd>
                   </div>
                   <div>
                     <dt className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Fiscal year</dt>
@@ -960,6 +1078,23 @@ export default function AuditReviewPage() {
             </div>
           )}
 
+          {referenceVerified && (
+            <div className="px-6 py-2 bg-slate-50 border-b border-slate-200 text-xs text-slate-700 flex flex-wrap gap-x-4 gap-y-1">
+              <span>
+                Verified company:{' '}
+                <strong className="text-slate-900">{verifiedCompany || '—'}</strong>
+              </span>
+              <span>
+                Verified ticker:{' '}
+                <strong className="text-slate-900">{verifiedTicker || '—'}</strong>
+              </span>
+              <span>
+                Verified CIK:{' '}
+                <strong className="text-slate-900 font-mono">{verifiedCik || '—'}</strong>
+              </span>
+            </div>
+          )}
+
           {xbrlReport && !reconciliationAvailable && (
             <div className="px-6 py-3 bg-amber-50 border-b border-amber-200 text-xs text-amber-900">
               <span className="font-semibold">Financial reconciliation not performed.</span>{' '}
@@ -968,83 +1103,132 @@ export default function AuditReviewPage() {
             </div>
           )}
 
-          <table className="min-w-full divide-y divide-slate-200 text-sm">
-            <thead className="bg-slate-50 text-slate-500 font-semibold text-xs uppercase tracking-wider text-left">
-              <tr>
-                <th className="px-6 py-3.5">Financial Metric</th>
-                <th className="px-6 py-3.5">Extracted Value</th>
-                <th className="px-6 py-3.5">SEC XBRL Fact</th>
-                <th className="px-6 py-3.5">Variance</th>
-                <th className="px-6 py-3.5">Reconciliation Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 bg-white font-mono text-xs">
-              {(!xbrlReport?.items || xbrlReport.items.length === 0) && (
+          {xbrlReport?.live_fetch_error && (
+            <div className="px-6 py-2 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600">
+              Live SEC EDGAR request unavailable: {xbrlReport.live_fetch_error} The
+              values shown are a labelled cached snapshot, not live data.
+            </div>
+          )}
+
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-slate-200 text-sm">
+              <thead className="bg-slate-50 text-slate-500 font-semibold text-xs uppercase tracking-wider text-left">
                 <tr>
-                  <td
-                    colSpan={5}
-                    className="px-6 py-8 text-center font-sans text-slate-500"
-                  >
-                    No reconciliation rows are available for this filing.
-                  </td>
+                  <th className="px-4 py-3.5">Financial Metric</th>
+                  <th className="px-4 py-3.5">Extracted PDF Value</th>
+                  <th className="px-4 py-3.5">SEC XBRL Fact</th>
+                  <th className="px-4 py-3.5">Concept</th>
+                  <th className="px-4 py-3.5">Reporting Period</th>
+                  <th className="px-4 py-3.5">Currency / Unit</th>
+                  <th className="px-4 py-3.5">Variance</th>
+                  <th className="px-4 py-3.5">Status</th>
+                  <th className="px-4 py-3.5">Explanation</th>
                 </tr>
-              )}
-              {xbrlReport?.items?.map((item, idx) => (
-                <tr key={idx} className="hover:bg-slate-50 align-top">
-                  <td className="px-6 py-3.5 font-sans font-semibold text-slate-900">
-                    {item.metric_name}
-                    {item.concept && (
-                      <div className="text-[11px] font-normal text-slate-400 font-mono">
-                        {item.concept} · {item.fact_type || 'fact'}
-                      </div>
-                    )}
-                    {item.reference_period_end && (
-                      <div className="text-[11px] font-normal text-slate-400">
-                        SEC period end: {item.reference_period_end}
-                        {item.start_date
-                          ? ` (${item.start_date} → ${item.end_date})`
-                          : ' (instant)'}
-                      </div>
-                    )}
-                    {(item.filing_form || item.accession_number) && (
-                      <div className="text-[11px] font-normal text-slate-400">
-                        {item.filing_form || 'filing'}
-                        {item.fiscal_year ? ` FY${item.fiscal_year}` : ''}
-                        {item.fiscal_period ? ` ${item.fiscal_period}` : ''}
-                        {item.filing_date ? ` filed ${item.filing_date}` : ''}
-                        {item.accession_number ? ` · ${item.accession_number}` : ''}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-6 py-3.5 text-slate-800 font-bold">
-                    {formatXbrlValue(item.extracted_value, item.unit)}
-                  </td>
-                  <td className="px-6 py-3.5 text-slate-600">
-                    {formatXbrlValue(item.xbrl_value, item.unit)}
-                  </td>
-                  <td className="px-6 py-3.5 text-slate-500 font-sans">
-                    {item.comparable ? formatVariance(item.percentage_diff) : 'Not scored'}
-                  </td>
-                  <td className="px-6 py-3.5 font-sans">
-                    {item.verified ? (
-                      <span className="bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded text-xs font-semibold border border-emerald-200">
-                        {item.status}
-                      </span>
-                    ) : (
-                      <span className="bg-amber-50 text-amber-700 px-2 py-0.5 rounded text-xs font-semibold border border-amber-200">
-                        {item.status}
-                      </span>
-                    )}
-                    {item.reason && (
-                      <div className="mt-1 text-[11px] font-normal text-slate-500 max-w-md">
-                        {item.reason}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-200 bg-white font-mono text-xs">
+                {(!xbrlReport?.items || xbrlReport.items.length === 0) && (
+                  <tr>
+                    <td
+                      colSpan={9}
+                      className="px-6 py-8 text-center font-sans text-slate-500"
+                    >
+                      No reconciliation rows are available for this filing.
+                    </td>
+                  </tr>
+                )}
+                {xbrlReport?.items?.map((item, idx) => {
+                  const canonicalStatus = canonicalItemStatus(item)
+                  const unitLabel = itemUnitLabel(item)
+                  const currency = itemCurrency(item)
+                  const explanation = itemExplanation(item)
+                  const sourceLabel = formatFactSource(item.fact_source)
+                  return (
+                    <tr
+                      key={idx}
+                      className={`align-top ${itemRowClasses[canonicalStatus] || ''}`}
+                    >
+                      <td className="px-4 py-3.5 font-sans font-semibold text-slate-900">
+                        {item.metric_name}
+                      </td>
+                      <td className="px-4 py-3.5 text-slate-800 font-bold">
+                        {formatXbrlValue(item.extracted_value, unitLabel || item.unit)}
+                      </td>
+                      <td className="px-4 py-3.5 text-slate-600">
+                        {formatXbrlValue(item.xbrl_value, unitLabel || item.unit)}
+                        {sourceLabel && (
+                          <div className="mt-1 text-[11px] font-sans font-normal text-slate-400">
+                            {sourceLabel}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5 font-mono text-[11px] text-slate-600 max-w-[14rem] break-words">
+                        {item.concept || '—'}
+                        {(item.taxonomy || item.fact_type) && (
+                          <div className="mt-1 font-sans text-[11px] text-slate-400">
+                            {[item.taxonomy, item.fact_type].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                        {item.derived_from?.length > 0 && (
+                          <div className="mt-1 font-sans text-[11px] text-slate-400">
+                            Derived from: {item.derived_from.join(' + ')}
+                          </div>
+                        )}
+                        {item.sign_normalised && (
+                          <div className="mt-1 font-sans text-[11px] text-slate-400">
+                            Presentation sign normalised
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5 font-sans text-slate-600">
+                        {item.reporting_period || item.reference_period_end || '—'}
+                        {item.reference_period_end && (
+                          <div className="mt-1 text-[11px] text-slate-400">
+                            SEC period end: {item.reference_period_end}
+                            {item.start_date
+                              ? ` (${item.start_date} → ${item.end_date})`
+                              : ' (instant)'}
+                          </div>
+                        )}
+                        {(item.fiscal_period_label ||
+                          item.filing_form ||
+                          item.accession_number) && (
+                          <div className="mt-1 text-[11px] text-slate-400">
+                            {item.fiscal_period_label || ''}
+                            {item.filing_form ? ` ${item.filing_form}` : ''}
+                            {item.filing_date ? ` filed ${item.filing_date}` : ''}
+                            {item.accession_number ? ` · ${item.accession_number}` : ''}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5 font-sans text-slate-600">
+                        <div>{currency || '—'}</div>
+                        <div className="mt-1 text-[11px] text-slate-400">
+                          Unit: {unitLabel || item.unit || '—'}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 text-slate-500 font-sans">
+                        {item.comparable ? formatVariance(item.percentage_diff) : 'Not scored'}
+                      </td>
+                      <td className="px-4 py-3.5 font-sans">
+                        <span
+                          title={`Internal status: ${item.status}`}
+                          className={`px-2 py-0.5 rounded text-xs font-semibold border ${
+                            itemStatusClasses[canonicalStatus] ||
+                            itemStatusClasses.UNAVAILABLE
+                          }`}
+                        >
+                          {canonicalStatus}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5 font-sans text-[11px] text-slate-600 max-w-xs">
+                        {explanation}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -1218,7 +1402,7 @@ export default function AuditReviewPage() {
                   </div>
                   <div className="text-right text-xs text-slate-400">
                     <div>{log.reviewer_email || 'system@agent'}</div>
-                    <div>{log.created_at ? new Date(log.created_at).toLocaleString() : ''}</div>
+                    <div>{formatLocalTimestamp(log.created_at)}</div>
                   </div>
                 </div>
               </div>

@@ -41,6 +41,39 @@ describe('MetricCard', () => {
     expect(screen.getByText('Auditor Edited')).toBeInTheDocument()
   })
 
+  it('keeps the corrected-original marker after the metric is approved', () => {
+    render(
+      <MetricCard
+        metric={{
+          ...baseMetric,
+          value: 384_000_000_000,
+          original_value: 383_285_000_000,
+          status: 'APPROVED',
+        }}
+      />,
+    )
+    expect(screen.getByText('$384.00 Billion')).toBeInTheDocument()
+    expect(screen.getByText('Original: $383.29 Billion')).toBeInTheDocument()
+    expect(screen.getByText('Auditor Edited')).toBeInTheDocument()
+  })
+
+  it('shows the exact original when compact rounding would hide a correction', () => {
+    render(
+      <MetricCard
+        metric={{
+          ...baseMetric,
+          value: 478_835_000_000,
+          original_value: 478_834_000_000,
+          status: 'MANUALLY_EDITED',
+        }}
+      />,
+    )
+    expect(screen.getByText('$478.83 Billion')).toBeInTheDocument()
+    expect(
+      screen.getByText('Original: $478,834,000,000'),
+    ).toBeInTheDocument()
+  })
+
   it('formats per-share metrics without applying monetary scaling', () => {
     render(
       <MetricCard

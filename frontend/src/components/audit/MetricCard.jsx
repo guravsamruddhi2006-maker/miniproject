@@ -13,10 +13,30 @@ export default function MetricCard({ metric, onEdit }) {
     return `$${numeric.toLocaleString()}`
   }
 
+  const formatExactValue = (val, unit) => {
+    if (val === null || val === undefined || Number.isNaN(Number(val))) return 'N/A'
+    const numeric = Number(val)
+    const isPerShare = typeof unit === 'string' && unit.includes('/share')
+    if (isPerShare) return `$${numeric.toFixed(2)}`
+    return `$${numeric.toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+  }
+
   const hasCorrection =
     metric.original_value !== undefined &&
     metric.original_value !== null &&
     Number(metric.original_value) !== Number(metric.value)
+  const displayValue = formatValue(metric.value, metric.unit)
+  const compactOriginal = hasCorrection
+    ? formatValue(metric.original_value, metric.unit)
+    : null
+  // Compact billion/million formatting can round a small correction to the
+  // same string as the original. In that case show the original exactly so the
+  // reviewer can still see what changed.
+  const displayOriginal =
+    hasCorrection && compactOriginal === displayValue
+      ? formatExactValue(metric.original_value, metric.unit)
+      : compactOriginal
+  const showEditedBadge = metric.status === 'MANUALLY_EDITED' || hasCorrection
 
   const getConfidenceBadge = (score) => {
     const pct = Math.round(score * 100)
@@ -62,7 +82,7 @@ export default function MetricCard({ metric, onEdit }) {
                 Human Review Required
               </span>
             )}
-            {metric.status === 'MANUALLY_EDITED' && (
+            {showEditedBadge && (
               <span className="bg-blue-100 text-blue-800 text-[11px] font-bold px-2 py-0.5 rounded">
                 Auditor Edited
               </span>
@@ -86,11 +106,11 @@ export default function MetricCard({ metric, onEdit }) {
         <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-start gap-2 pt-2 sm:pt-0 border-t sm:border-0 border-slate-100">
           <div className="text-right">
             <div className="text-lg font-bold font-mono text-slate-900">
-              {formatValue(metric.value, metric.unit)}
+              {displayValue}
             </div>
             {hasCorrection && (
               <div className="text-[11px] text-slate-500 font-mono">
-                Original: {formatValue(metric.original_value, metric.unit)}
+                Original: {displayOriginal}
               </div>
             )}
             {metric.period && (

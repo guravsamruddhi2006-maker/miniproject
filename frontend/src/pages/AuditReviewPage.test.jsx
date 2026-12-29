@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import AuditReviewPage from './AuditReviewPage'
 import { api } from '../services/api'
+import { formatLocalTimestamp } from '../utils/time'
 
 vi.mock('../services/api', () => ({
   api: {
@@ -608,5 +609,288 @@ describe('AuditReviewPage', () => {
       screen.getByText(/Reconciliation could not be loaded/i),
     ).toBeInTheDocument()
     expect(screen.getByText(/Accuracy: not calculated/i)).toBeInTheDocument()
+  })
+
+  it('renders per-metric XBRL details with canonical statuses and verified identity', async () => {
+    api.audit.get.mockResolvedValue({
+      ...pendingAudit,
+      document_identity: {
+        company_name: 'Apple Inc.',
+        // A generic placeholder must never be displayed as a verified ticker.
+        ticker: 'NAME',
+        reporting_year: 2023,
+        period_end: '2023-09-30',
+        currency: 'USD',
+        reference_ticker: 'AAPL',
+        reference_cik: '0000320193',
+        reference_company: 'Apple Inc.',
+        comparison_allowed: true,
+      },
+    })
+    api.audit.getXbrlReconciliation.mockResolvedValue({
+      overall_accuracy_percentage: 92.5,
+      total_metrics_compared: 4,
+      accuracy_method: 'mean_of_per_metric_scores_v1',
+      comparison_allowed: true,
+      comparison_status: 'AVAILABLE',
+      verification_status: 'VERIFIED',
+      verification_source: 'SEC_EDGAR',
+      source: 'SEC_EDGAR_LIVE',
+      verified_company_name: 'Apple Inc.',
+      verified_ticker: 'AAPL',
+      verified_cik: '0000320193',
+      reference_ticker: 'AAPL',
+      reference_year: 2023,
+      reference_cik: '0000320193',
+      reference_company_official: 'Apple Inc.',
+      reference_period_end: '2023-09-30',
+      reference_source: 'DOCUMENT_CIK',
+      items: [
+        {
+          metric_name: 'Total Revenue',
+          extracted_value: 383_285_000_000,
+          xbrl_value: 383_285_000_000,
+          percentage_diff: 0,
+          status: 'EXACT_MATCH',
+          canonical_status: 'MATCH',
+          display_status: 'MATCH',
+          verified: true,
+          comparable: true,
+          unit: 'USD',
+          unit_label: 'USD',
+          currency: 'USD',
+          concept: 'RevenueFromContractWithCustomerExcludingAssessedTax',
+          taxonomy: 'us-gaap',
+          fact_type: 'duration',
+          fact_source: 'SEC_EDGAR_LIVE',
+          reporting_period: '2022-09-25 to 2023-09-30',
+          reference_period_end: '2023-09-30',
+          start_date: '2022-09-25',
+          end_date: '2023-09-30',
+          explanation:
+            'Extracted PDF value matches the SEC XBRL fact within rounding tolerance.',
+        },
+        {
+          metric_name: 'Net Income',
+          extracted_value: 100_000_000_000,
+          xbrl_value: 96_995_000_000,
+          percentage_diff: 3.1,
+          status: 'MINOR_DISCREPANCY',
+          canonical_status: 'MISMATCH',
+          display_status: 'MISMATCH',
+          verified: false,
+          comparable: true,
+          unit: 'USD',
+          unit_label: 'USD',
+          currency: 'USD',
+          concept: 'NetIncomeLoss',
+          taxonomy: 'us-gaap',
+          fact_type: 'duration',
+          fact_source: 'SEC_EDGAR_LIVE',
+          reporting_period: '2022-09-25 to 2023-09-30',
+          reference_period_end: '2023-09-30',
+          start_date: '2022-09-25',
+          end_date: '2023-09-30',
+          explanation: 'Extracted PDF value differs from the SEC XBRL fact by 3.10%.',
+        },
+        {
+          metric_name: 'Goodwill',
+          extracted_value: 12_000_000_000,
+          xbrl_value: null,
+          status: 'NO_XBRL_REFERENCE',
+          canonical_status: 'UNAVAILABLE',
+          display_status: 'UNAVAILABLE',
+          verified: false,
+          comparable: false,
+          unit: 'USD',
+          explanation:
+            'No official SEC XBRL fact was found for this metric and period.',
+        },
+        {
+          metric_name: 'Cost of Revenue',
+          extracted_value: 214_137_000_000,
+          xbrl_value: null,
+          percentage_diff: null,
+          status: 'NOT_COMPARABLE',
+          canonical_status: 'NOT_COMPARABLE',
+          display_status: 'NOT_COMPARABLE',
+          verified: false,
+          comparable: false,
+          unit: 'USD',
+          explanation:
+            'Extracted unit EUR cannot be compared with the SEC reference unit USD.',
+        },
+      ],
+      data_available: true,
+    })
+    const user = userEvent.setup()
+
+    renderReviewPage()
+    await screen.findByText(/Audit Review: Apple Inc\./)
+
+    await user.click(
+      screen.getByRole('button', { name: /C\. Financial Reconciliation/i }),
+    )
+
+    expect(await screen.findByText('Extracted PDF Value')).toBeInTheDocument()
+    expect(screen.getByText('Concept')).toBeInTheDocument()
+    expect(screen.getByText('Reporting Period')).toBeInTheDocument()
+    expect(screen.getByText('Currency / Unit')).toBeInTheDocument()
+    expect(screen.getByText('Explanation')).toBeInTheDocument()
+
+    // Verified company, ticker, and CIK are shown together.
+    expect(screen.getByText(/Verified company:/)).toBeInTheDocument()
+    expect(screen.getAllByText('Apple Inc.').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('AAPL').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('0000320193').length).toBeGreaterThanOrEqual(1)
+
+    // The placeholder ticker never appears as a verified symbol.
+    expect(screen.queryByText('NAME')).not.toBeInTheDocument()
+
+    expect(
+      screen.getByText('RevenueFromContractWithCustomerExcludingAssessedTax'),
+    ).toBeInTheDocument()
+    expect(screen.getAllByText('2022-09-25 to 2023-09-30').length).toBe(2)
+    expect(
+      screen.getAllByText(/SEC period end: 2023-09-30/).length,
+    ).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('USD').length).toBeGreaterThanOrEqual(1)
+    expect(
+      screen.getByText(
+        'Extracted PDF value differs from the SEC XBRL fact by 3.10%.',
+      ),
+    ).toBeInTheDocument()
+
+    // MATCH / MISMATCH / NOT_COMPARABLE / UNAVAILABLE are shown explicitly.
+    expect(screen.getByText('MATCH')).toBeInTheDocument()
+    expect(screen.getByText('MISMATCH')).toBeInTheDocument()
+    expect(screen.getByText('NOT_COMPARABLE')).toBeInTheDocument()
+    expect(screen.getByText('UNAVAILABLE')).toBeInTheDocument()
+
+    // Mismatch and unavailable rows are visually distinct from a match.
+    expect(
+      screen.getByText('Total Revenue').closest('tr').className,
+    ).toContain('hover:bg-slate-50')
+    expect(screen.getByText('Net Income').closest('tr').className).toContain(
+      'bg-red-50/40',
+    )
+    expect(screen.getByText('Goodwill').closest('tr').className).toContain(
+      'bg-slate-50/80',
+    )
+    expect(screen.getByText('Cost of Revenue').closest('tr').className).toContain(
+      'bg-amber-50/30',
+    )
+  })
+
+  it('maps legacy statuses and labels cached SEC snapshots as not live', async () => {
+    api.audit.getXbrlReconciliation.mockResolvedValue({
+      overall_accuracy_percentage: 100,
+      total_metrics_compared: 1,
+      comparison_allowed: true,
+      comparison_status: 'AVAILABLE',
+      verification_status: 'VERIFIED',
+      verification_source: 'SEC_EDGAR_CURATED',
+      source: 'SEC_EDGAR_CACHED',
+      live_fetch_error: 'SEC EDGAR rate limit reached (HTTP 429).',
+      verified_company_name: 'Apple Inc.',
+      verified_ticker: 'NAME',
+      reference_ticker: 'AAPL',
+      reference_year: 2023,
+      reference_cik: '0000320193',
+      reference_company_official: 'Apple Inc.',
+      reference_period_end: '2023-09-30',
+      items: [
+        {
+          metric_name: 'Total Revenue',
+          extracted_value: 383_285_000_000,
+          xbrl_value: 383_285_000_000,
+          percentage_diff: 0,
+          status: 'EXACT_MATCH',
+          verified: true,
+          comparable: true,
+          unit: 'USD',
+          fact_source: 'SEC_EDGAR_CACHED',
+        },
+        {
+          metric_name: 'Net Income',
+          extracted_value: 100_000_000_000,
+          xbrl_value: 96_995_000_000,
+          percentage_diff: 3.1,
+          status: 'DISCREPANCY',
+          verified: false,
+          comparable: true,
+          unit: 'USD',
+          fact_source: 'SEC_EDGAR_CACHED',
+        },
+        {
+          metric_name: 'Goodwill',
+          extracted_value: 12_000_000_000,
+          xbrl_value: null,
+          status: 'NO_XBRL_REFERENCE',
+          verified: false,
+          comparable: false,
+          unit: 'USD',
+          fact_source: 'SEC_EDGAR_CACHED',
+        },
+        {
+          metric_name: 'Cost of Revenue',
+          extracted_value: 214_137_000_000,
+          xbrl_value: null,
+          status: 'NOT_COMPARABLE',
+          verified: false,
+          comparable: false,
+          unit: 'USD',
+          fact_source: 'SEC_EDGAR_CACHED',
+        },
+      ],
+      data_available: true,
+    })
+    const user = userEvent.setup()
+
+    renderReviewPage()
+    await screen.findByText(/Audit Review: AAPL/)
+
+    await user.click(
+      screen.getByRole('button', { name: /C\. Financial Reconciliation/i }),
+    )
+
+    expect(
+      await screen.findByText(/Live SEC EDGAR request unavailable/i),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/SEC EDGAR rate limit reached \(HTTP 429\)/),
+    ).toBeInTheDocument()
+    expect(screen.getAllByText('Cached snapshot (not live)').length).toBe(4)
+    expect(screen.getByText('MATCH')).toBeInTheDocument()
+    expect(screen.getByText('MISMATCH')).toBeInTheDocument()
+    expect(screen.getByText('UNAVAILABLE')).toBeInTheDocument()
+    expect(screen.getByText('NOT_COMPARABLE')).toBeInTheDocument()
+    // A placeholder ticker is never rendered even if supplied by a legacy row.
+    expect(screen.queryByText('NAME')).not.toBeInTheDocument()
+  })
+
+  it('renders legacy naive audit-trail timestamps as UTC converted to local time', async () => {
+    const expectedLocal = formatLocalTimestamp('2026-12-29T04:44:39Z')
+    api.audit.get.mockResolvedValue({
+      ...pendingAudit,
+      logs: [
+        {
+          id: 9,
+          action: 'AUDIT_APPROVED',
+          reviewer_email: 'auditor@example.com',
+          created_at: '2026-12-29 04:44:39',
+        },
+      ],
+    })
+    const user = userEvent.setup()
+
+    renderReviewPage()
+    await screen.findByText(/Audit Review: AAPL/)
+
+    await user.click(
+      screen.getByRole('button', { name: /E\. Append-Only Audit Trail/i }),
+    )
+
+    expect(await screen.findByText(expectedLocal)).toBeInTheDocument()
   })
 })

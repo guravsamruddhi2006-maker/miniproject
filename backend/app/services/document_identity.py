@@ -110,7 +110,8 @@ _COMPANY_LINE_REJECT_RE = re.compile(
 
 _COMPANY_NAME_LABEL_RE = re.compile(
     r"^\s*(?:legal\s+company\s+name|company\s+name|registrant\s+name|"
-    r"legal\s+name|issuer\s+name|organization\s+name)\s*(?:[:\-]\s*)?(.+?)\s*$",
+    r"legal\s+name|issuer\s+name|organization\s+name)\b"
+    r"\s*(?:[:\-]\s*)?(.+?)\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -128,17 +129,128 @@ _CIK_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: A ticker label must be followed by an actual symbol, not a generic table
+#: heading or placeholder. The pattern still accepts the common cover-page
+#: forms "Trading symbol AAPL", "Ticker: AAPL" and "Ticker Name: AAPL".
 _TICKER_RE = re.compile(
-    r"\b(?:ticker(?:\s+symbol)?|trading\s+symbol|stock\s+symbol)\b"
-    r"\s*[:\-]?\s*([A-Za-z]{1,5})\b",
+    r"\b(?:ticker(?:[ \t]+(?:symbol|code|name))?|trading[ \t]+symbol|"
+    r"stock[ \t]+symbol)\b"
+    # "Trading Symbol(s)" is a table heading, never a ticker symbol.
+    r"(?!\s*\(\s*s\s*\))"
+    # Stay on the same line: a bare heading such as "Ticker Name" must never
+    # capture the first word of the next line (for example "Apple") as a symbol.
+    r"[ \t]*(?:[:\-=\u2013\u2014][ \t]*)?\(?([A-Za-z]{1,5})\)?\b",
     re.IGNORECASE,
 )
 
 _EXCHANGE_TICKER_RE = re.compile(
     r"\b(?:NASDAQ|NYSE(?:\s+American)?|AMEX|OTC)\s*[:\-]\s*"
-    r"([A-Za-z]{1,5})\b",
+    r"\(?([A-Za-z]{1,5})\)?\b",
     re.IGNORECASE,
 )
+
+#: SEC cover-page share-class rows print the ticker immediately before the
+#: exchange name, for example
+#: "Common Stock, $0.00001 par value per share AAPL The Nasdaq Stock Market LLC"
+#: or "Common stock, $0.00000625 par value per share MSFT NASDAQ".
+#: The row must describe a class of share, which keeps unrelated prose such as
+#: "MSFT NASDAQ" from being treated as a cover-page ticker.
+_COVER_SHARE_CLASS_RE = re.compile(
+    r"\b(?:common\s+(?:stock|shares?)|ordinary\s+(?:shares?|stock)|"
+    r"class\s+[a-z]\s+(?:common\s+)?(?:stock|shares?)|capital\s+stock|"
+    r"preferred\s+stock|depositary\s+shares?)\b",
+    re.IGNORECASE,
+)
+_COVER_TICKER_ROW_RE = re.compile(
+    r"\b([A-Z]{1,5})\s+(?:(?:The|THE)\s+)?(?:"
+    r"(?:Nasdaq|NASDAQ)(?:\s+Global\s+Select\s+Market|\s+Stock\s+Market|\s+Capital\s+Market)?|"
+    r"(?:NYSE|Nyse)(?:\s+American)?|"
+    r"(?:New\s+York\s+Stock\s+Exchange|NEW\s+YORK\s+STOCK\s+EXCHANGE)|"
+    r"AMEX|Amex|OTC(?:QX)?|Cboe(?:\s+[A-Z]+)?)\b"
+)
+
+#: Words that appear after a "Ticker"/"Ticker Name" label but are headings or
+#: placeholders, never a real exchange ticker. Rejecting them prevents generic
+#: form labels such as "Ticker: NAME" from entering the SEC reference gate.
+_GENERIC_TICKER_VALUES = {
+    "NAME",
+    "COMPANY",
+    "CORPORATION",
+    "CORP",
+    "INC",
+    "LTD",
+    "TICKER",
+    "SYMBOL",
+    "STOCK",
+    "TRADING",
+    "EXCHANGE",
+    "MARKET",
+    "ISSUER",
+    "REGISTRANT",
+    "SECURITY",
+    "COMMON",
+    "CLASS",
+    "SHARES",
+    "SHARE",
+    "ORDINARY",
+    "CUSIP",
+    "ISIN",
+    "NONE",
+    "NULL",
+    "EMPTY",
+    "UNKNOWN",
+    "TBD",
+    "NA",
+    "NONE",
+    "XXX",
+    "XXXX",
+    "NASDAQ",
+    "NYSE",
+    "AMEX",
+    "OTC",
+    "THE",
+    "AND",
+    "FOR",
+    "OF",
+    "TO",
+    "IN",
+    "ON",
+    "AT",
+    "AS",
+    "PER",
+    "USD",
+    "EUR",
+    "GBP",
+    "JPY",
+    "CAD",
+    "AUD",
+    "CHF",
+    "CNY",
+    "INR",
+}
+
+#: Placeholder strings that must never be accepted as a company name either.
+_GENERIC_COMPANY_VALUES = {
+    "name",
+    "company",
+    "company name",
+    "legal company name",
+    "legal name",
+    "registrant",
+    "registrant name",
+    "issuer",
+    "issuer name",
+    "ticker",
+    "ticker name",
+    "ticker symbol",
+    "n/a",
+    "na",
+    "none",
+    "null",
+    "unknown",
+    "not found",
+    "not found in document",
+}
 
 _CURRENCY_CODE_RE = re.compile(
     r"\b(?:currency|reporting\s+currency|presentation\s+currency)\s*"
@@ -213,7 +325,9 @@ _SCALE_PATTERNS = [
         re.compile(
             r"(?:\b(?:in|amounts\s+in|dollars\s+in|figures\s+in|"
             r"expressed\s+in|presented\s+in)\s+thousands?\b|"
-            r"\(\s*(?:in\s+)?thousands?\s*\))",
+            r"\(\s*(?:in\s+)?thousands?\s*\)|"
+            r"\b(?:USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR)\s+thousands?\b|"
+            r"\bthousands?\s+of\s+(?:USD|dollars?|euros?|pounds?)\b)",
             re.IGNORECASE,
         ),
         "thousands",
@@ -222,7 +336,9 @@ _SCALE_PATTERNS = [
         re.compile(
             r"(?:\b(?:in|amounts\s+in|dollars\s+in|figures\s+in|"
             r"expressed\s+in|presented\s+in)\s+millions?\b|"
-            r"\(\s*(?:in\s+)?millions?\s*\))",
+            r"\(\s*(?:in\s+)?millions?\s*\)|"
+            r"\b(?:USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR)\s+millions?\b|"
+            r"\bmillions?\s+of\s+(?:USD|dollars?|euros?|pounds?)\b)",
             re.IGNORECASE,
         ),
         "millions",
@@ -231,12 +347,39 @@ _SCALE_PATTERNS = [
         re.compile(
             r"(?:\b(?:in|amounts\s+in|dollars\s+in|figures\s+in|"
             r"expressed\s+in|presented\s+in)\s+billions?\b|"
-            r"\(\s*(?:in\s+)?billions?\s*\))",
+            r"\(\s*(?:in\s+)?billions?\s*\)|"
+            r"\b(?:USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR)\s+billions?\b|"
+            r"\bbillions?\s+of\s+(?:USD|dollars?|euros?|pounds?)\b)",
             re.IGNORECASE,
         ),
         "billions",
     ),
 ]
+
+#: "number of shares ... reflected in thousands" describes share counts, not
+#: the presentation scale of the monetary amounts.
+_SHARE_COUNT_SCALE_CONTEXT_RE = re.compile(
+    r"(?:number\s+of\s+shares?|shares?\s+(?:are\s+|which\s+are\s+)?"
+    r"(?:reflected|shown|stated)|share\s+(?:counts?|amounts?)|per\s+share)"
+    r"[^.;]{0,80}$",
+    re.IGNORECASE,
+)
+
+#: Headings printed on an SEC cover page that are never the registrant name.
+_SEC_HEADING_RE = re.compile(
+    r"(?:united\s+states\s+securities\s+and\s+exchange\s+commission|"
+    r"securities\s+and\s+exchange\s+commission|washington\s*,?\s*d\.?\s*c\.?|"
+    r"exact\s+name\s+of\s+registrant|"
+    r"^\s*(?:united\s+states|table\s+of\s+contents)\s*$)",
+    re.IGNORECASE,
+)
+
+#: A registrant name printed immediately above the SEC "Exact name of
+#: registrant as specified in its charter" caption.
+_REGISTRANT_CAPTION_RE = re.compile(
+    r"^([^\n]{2,120})\n\s*\(?\s*exact\s+name\s+of\s+registrant[^\n]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +408,13 @@ def match_company_to_ticker(name: Optional[str]) -> Optional[str]:
     return COMPANY_NAME_ALIASES.get(normalised)
 
 
+def _is_generic_company_placeholder(candidate: Optional[str]) -> bool:
+    if not candidate:
+        return True
+    cleaned = re.sub(r"\s+", " ", str(candidate).strip().strip(":-|,;")).lower()
+    return cleaned in _GENERIC_COMPANY_VALUES
+
+
 def _clean_company_candidate(candidate: str) -> str:
     """Trims a heading down to the registrant name, preserving its wording."""
     # "Microsoft Corporation (NASDAQ: MSFT)" -> "Microsoft Corporation"
@@ -279,6 +429,58 @@ def _clean_company_candidate(candidate: str) -> str:
     return re.sub(r"\s+", " ", candidate).strip()
 
 
+def _is_credible_company_candidate(candidate: Optional[str]) -> bool:
+    """Rejects cover-page headings, prose fragments and caption artefacts."""
+    if not candidate:
+        return False
+    if len(candidate) > 120:
+        return False
+    if _is_generic_company_placeholder(candidate):
+        return False
+    if _SEC_HEADING_RE.search(candidate):
+        return False
+    if re.match(
+        r"^(?:united\s+states|securities\s+and\s+exchange\s+commission|"
+        r"washington\b|table\s+of\s+contents|form\s+10-[kq]\b|part\s+[ivx]+\b)",
+        candidate,
+        re.IGNORECASE,
+    ):
+        return False
+    if re.search(
+        r"\b(?:therein|herein|thereof|whereof|named\s+therein)\b",
+        candidate,
+        re.IGNORECASE,
+    ):
+        return False
+    words = candidate.split()
+    if not words or len(words) > 10:
+        return False
+    first = candidate[0]
+    if first.islower():
+        # Brand names such as eBay/iRobot are allowed; prose fragments such as
+        # "d therein." or lowercase sentences are not.
+        if len(candidate) < 2 or not candidate[1].isupper():
+            return False
+    if candidate.endswith("."):
+        last_word = re.sub(r"[^A-Za-z]", "", words[-1]).lower()
+        if last_word not in _LEGAL_SUFFIXES:
+            return False
+    return True
+
+
+def _extract_cover_row_ticker(text: str) -> Optional[str]:
+    """Extracts a ticker printed in an SEC cover-page share-class row."""
+    for line in (text or "").splitlines():
+        if not _COVER_SHARE_CLASS_RE.search(line):
+            continue
+        for match in _COVER_TICKER_ROW_RE.finditer(line):
+            value = match.group(1).upper()
+            if value in _GENERIC_TICKER_VALUES:
+                continue
+            return value
+    return None
+
+
 def extract_company_name(text: str) -> Optional[str]:
     """Returns the first plausible company heading in the document text."""
     # An explicit label is the strongest signal and preserves the document's
@@ -286,10 +488,21 @@ def extract_company_name(text: str) -> Optional[str]:
     labelled = _COMPANY_NAME_LABEL_RE.search(text or "")
     if labelled:
         candidate = _clean_company_candidate(labelled.group(1))
-        if candidate and len(candidate) <= 120:
+        if _is_credible_company_candidate(candidate):
             return candidate
 
-    for raw_line in (text or "").splitlines():
+    # SEC cover pages print the registrant directly above the caption
+    # "(Exact name of registrant as specified in its charter)".
+    caption = _REGISTRANT_CAPTION_RE.search(text or "")
+    if caption:
+        candidate = _clean_company_candidate(caption.group(1))
+        if _is_credible_company_candidate(candidate):
+            return candidate
+
+    # Search the cover-page region first, so exhibit captions far later in
+    # the document cannot win over the cover heading.
+    cover_text = (text or "")[:12000]
+    for raw_line in cover_text.splitlines():
         line = raw_line.strip()
         if not line:
             continue
@@ -302,7 +515,7 @@ def extract_company_name(text: str) -> Optional[str]:
         )[0]
         candidate = _clean_company_candidate(candidate)
 
-        if not candidate or len(candidate) > 120:
+        if not _is_credible_company_candidate(candidate):
             continue
         if _COMPANY_LINE_REJECT_RE.search(candidate):
             continue
@@ -311,6 +524,28 @@ def extract_company_name(text: str) -> Optional[str]:
 
         # A short, all-caps, multi-word heading is also a plausible company
         # name even without a legal suffix.
+        words = candidate.split()
+        if 2 <= len(words) <= 8 and candidate.isupper():
+            return candidate
+
+    # Fall back to the full document for non-SEC annual reports whose company
+    # heading appears after a long cover section.
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        candidate = re.split(
+            r"\b(?:form\s+10-[kq]|annual\s+report|quarterly\s+report)\b",
+            line,
+            flags=re.IGNORECASE,
+        )[0]
+        candidate = _clean_company_candidate(candidate)
+        if not _is_credible_company_candidate(candidate):
+            continue
+        if _COMPANY_LINE_REJECT_RE.search(candidate):
+            continue
+        if _COMPANY_SUFFIX_RE.search(candidate):
+            return candidate
         words = candidate.split()
         if 2 <= len(words) <= 8 and candidate.isupper():
             return candidate
@@ -339,18 +574,31 @@ def extract_cik(text: str) -> Optional[str]:
 
 
 def extract_ticker(text: str) -> Optional[str]:
-    match = _TICKER_RE.search(text or "")
-    if not match:
-        match = _EXCHANGE_TICKER_RE.search(text or "")
-    if not match:
-        return None
-    value = match.group(1).upper()
-    # Labels such as "Ticker symbol" are consumed by the pattern, but guard
-    # against common English words if a document uses the word "ticker"
-    # without an actual symbol.
-    if value in {"SYMBOL", "TICKER", "STOCK", "TRADING"}:
-        return None
-    return value
+    source = text or ""
+    # SEC cover pages often place the ticker in the share-class table row
+    # rather than directly after a "Trading symbol" label.
+    cover_row_ticker = _extract_cover_row_ticker(source)
+    if cover_row_ticker:
+        return cover_row_ticker
+    for pattern in (_TICKER_RE, _EXCHANGE_TICKER_RE):
+        for match in pattern.finditer(source):
+            value = match.group(1).upper()
+            # Guard against table headings / placeholders such as "Ticker Name",
+            # "Ticker: NAME", "Ticker: COMPANY" and "Ticker: N/A".
+            if value in _GENERIC_TICKER_VALUES:
+                continue
+            if "symbol(s)" in match.group(0).lower():
+                continue
+            if match.end() < len(source) and source[match.end()] in "/\\":
+                continue
+            if len(value) == 1 and value in {"A", "I"} and match.start() > 0:
+                # A single-letter ticker is legal, but only accept it when it
+                # is clearly printed as a symbol, not as an article.
+                before = source[max(0, match.start() - 40):match.start()]
+                if not re.search(r"(?:ticker|symbol|NASDAQ|NYSE|AMEX|OTC)\s*[:\-]?\s*$", before, re.IGNORECASE):
+                    continue
+            return value
+    return None
 
 
 def extract_currency(text: str) -> Optional[str]:
@@ -384,10 +632,13 @@ def extract_scale(text: str) -> Optional[str]:
     no scale, ``None`` is returned rather than assuming one.
     """
     counts: Dict[str, int] = {}
+    source = text or ""
     for pattern, label in _SCALE_PATTERNS:
-        found = len(pattern.findall(text or ""))
-        if found:
-            counts[label] = counts.get(label, 0) + found
+        for match in pattern.finditer(source):
+            prefix = source[max(0, match.start() - 90):match.start()]
+            if _SHARE_COUNT_SCALE_CONTEXT_RE.search(prefix):
+                continue
+            counts[label] = counts.get(label, 0) + 1
     if not counts:
         return None
     return max(counts, key=counts.get)
@@ -423,6 +674,82 @@ def extract_period_end(text: str) -> Tuple[Optional[str], Optional[str]]:
         raw = distinct.pop()
         return raw, _parse_month_date(raw)
     return None, None
+
+
+_QUARTERLY_DOCUMENT_RE = re.compile(
+    r"\b(?:form\s+10-[qQ]|quarterly\s+report|quarter\s+ended|"
+    r"(?:three|3|six|6|nine|9)\s+months?\s+ended|"
+    r"three\s+months?|fiscal\s+quarter|unaudited\s+quarter)\b",
+    re.IGNORECASE,
+)
+_ANNUAL_DOCUMENT_RE = re.compile(
+    r"\b(?:form\s+10-[kK]|annual\s+report|year\s+ended|"
+    r"fiscal\s+year(?:\s+ended)?|full\s+year)\b",
+    re.IGNORECASE,
+)
+_PERIOD_MONTHS_RE = [
+    (re.compile(r"\b(?:nine|9)\s+months?\s+ended\b", re.IGNORECASE), 9),
+    (re.compile(r"\b(?:six|6)\s+months?\s+ended\b", re.IGNORECASE), 6),
+    (re.compile(r"\b(?:three|3)\s+months?\s+ended\b", re.IGNORECASE), 3),
+    (re.compile(r"\b(?:fiscal\s+)?quarter\s+ended\b", re.IGNORECASE), 3),
+]
+
+
+def _cover_document_period_type(text: str) -> Optional[str]:
+    """
+    Determines the filing's reporting duration from its cover page.
+
+    Annual 10-Ks routinely discuss "three months" or "quarter" in MD&A,
+    footnotes and exhibits. Those body mentions must not reclassify the filing
+    as a quarterly report, so the explicit cover-page form marker wins.
+    """
+    head = (text or "")[:12000]
+    if re.search(
+        r"\bform\s+10-k\b|\bannual\s+report\s+pursuant\b|"
+        r"\bfor\s+the\s+(?:fiscal\s+)?year\s+ended\b",
+        head,
+        re.IGNORECASE,
+    ):
+        return "annual"
+    if re.search(
+        r"\bform\s+10-q\b|\bquarterly\s+report\s+pursuant\b|"
+        r"\bfor\s+the\s+(?:quarterly\s+)?period\s+ended\b",
+        head,
+        re.IGNORECASE,
+    ):
+        return "quarterly"
+    return None
+
+
+def extract_period_type(text: str) -> Optional[str]:
+    """
+    Returns ``"quarterly"`` or ``"annual"`` when the document clearly states
+    its reporting duration. Returns ``None`` when no reliable cue is present.
+    """
+    source = text or ""
+    cover_type = _cover_document_period_type(source)
+    if cover_type:
+        return cover_type
+    if _QUARTERLY_DOCUMENT_RE.search(source):
+        return "quarterly"
+    if _ANNUAL_DOCUMENT_RE.search(source):
+        return "annual"
+    return None
+
+
+def extract_period_months(text: str) -> Optional[int]:
+    """Returns the number of months covered by a quarterly/YTD document."""
+    source = text or ""
+    if _cover_document_period_type(source) == "annual":
+        return 12
+    for pattern, months in _PERIOD_MONTHS_RE:
+        if pattern.search(source):
+            return months
+    if _QUARTERLY_DOCUMENT_RE.search(source):
+        return 3
+    if _ANNUAL_DOCUMENT_RE.search(source):
+        return 12
+    return None
 
 
 def year_from_period(value: Optional[str]) -> Optional[int]:
@@ -492,6 +819,8 @@ def extract_document_identity(
         "reporting_year": extract_reporting_year(text, metrics),
         "period_end": period_iso,
         "period_end_raw": period_raw,
+        "period_type": extract_period_type(text),
+        "period_months": extract_period_months(text),
         "currency": extract_currency(text),
         "scale": extract_scale(text),
     }
@@ -510,6 +839,8 @@ def _not_comparable(
         "verified_company_name": None,
         "company_name": identity.get("company_name"),
         "period_end": identity.get("period_end"),
+        "period_type": identity.get("period_type"),
+        "period_months": identity.get("period_months"),
         "currency": identity.get("currency"),
     }
 
@@ -544,18 +875,64 @@ def build_reference(
 
     company_ticker = match_company_to_ticker(company_name)
     cik_ticker = _CIK_TO_TICKER.get(explicit_cik) if explicit_cik else None
+    ticker_cik = resolve_cik(explicit_ticker) if explicit_ticker else None
 
+    normalised_explicit_cik = resolve_cik(explicit_cik) if explicit_cik else None
     if explicit_ticker and explicit_cik:
-        if resolve_cik(explicit_ticker) != resolve_cik(explicit_cik):
+        if ticker_cik is not None and ticker_cik != normalised_explicit_cik:
             return _not_comparable(
                 "The document states a ticker and CIK that do not refer to the "
                 "same SEC registrant.",
                 identity,
                 reporting_year,
             )
+        # Even when the printed ticker is not in the local registry, a known CIK
+        # has a canonical ticker; a different printed ticker contradicts it.
+        if (
+            cik_ticker
+            and explicit_ticker != cik_ticker
+            and ticker_cik != normalised_explicit_cik
+        ):
+            return _not_comparable(
+                f"The document states ticker {explicit_ticker}, but SEC CIK "
+                f"{normalised_explicit_cik} belongs to {cik_ticker}. The ticker "
+                "and CIK do not refer to the same SEC registrant.",
+                identity,
+                reporting_year,
+            )
 
-    if explicit_ticker:
-        if resolve_cik(explicit_ticker) is None:
+    # A verified CIK is authoritative. A ticker is also checked against it so
+    # the two identifiers must agree; when both are present and agree, the CIK
+    # branch records the canonical SEC identity.
+    if explicit_cik and normalised_explicit_cik is not None:
+        if company_ticker and cik_ticker and company_ticker != cik_ticker:
+            return _not_comparable(
+                f"The document company name ({company_name}) does not match the "
+                f"stated CIK {explicit_cik}.",
+                identity,
+                reporting_year,
+            )
+        official_cik_name = COMPANY_NAMES.get(cik_ticker) if cik_ticker else None
+        if (
+            company_name
+            and official_cik_name
+            and not registrant_names_match(company_name, official_cik_name)
+        ):
+            return _not_comparable(
+                f"The document company name ({company_name}) could not be "
+                f"verified against the stated CIK {explicit_cik}.",
+                identity,
+                reporting_year,
+            )
+        # A valid CIK is authoritative even when the company name is not in the
+        # local alias registry. For an unregistered CIK the SEC registrant name
+        # is verified from the official submissions/company-facts payload
+        # during reconciliation, so an exact local name match is not required
+        # here.
+        reference_ticker = cik_ticker or explicit_ticker or explicit_cik
+        source = "DOCUMENT_CIK"
+    elif explicit_ticker:
+        if ticker_cik is None:
             return _not_comparable(
                 f"The document states ticker {explicit_ticker}, but it is not in "
                 "the verified SEC reference registry.",
@@ -584,37 +961,11 @@ def build_reference(
         reference_ticker = explicit_ticker
         source = "DOCUMENT_TICKER"
     elif explicit_cik:
-        if resolve_cik(explicit_cik) is None:
-            return _not_comparable(
-                f"The document CIK {explicit_cik} could not be resolved.",
-                identity,
-                reporting_year,
-            )
-        if company_ticker and cik_ticker and company_ticker != cik_ticker:
-            return _not_comparable(
-                f"The document company name ({company_name}) does not match the "
-                f"stated CIK {explicit_cik}.",
-                identity,
-                reporting_year,
-            )
-        official_cik_name = COMPANY_NAMES.get(cik_ticker) if cik_ticker else None
-        if (
-            company_name
-            and official_cik_name
-            and not registrant_names_match(company_name, official_cik_name)
-        ):
-            return _not_comparable(
-                f"The document company name ({company_name}) could not be "
-                f"verified against the stated CIK {explicit_cik}.",
-                identity,
-                reporting_year,
-            )
-        # A valid CIK is authoritative even when the company name is not in the
-        # local alias registry. For an unregistered CIK the SEC registrant name
-        # is verified from the official company-facts payload during
-        # reconciliation, so an exact local name match is not required here.
-        reference_ticker = cik_ticker or explicit_cik
-        source = "DOCUMENT_CIK"
+        return _not_comparable(
+            f"The document CIK {explicit_cik} could not be resolved.",
+            identity,
+            reporting_year,
+        )
     elif company_ticker:
         reference_ticker = company_ticker
         source = "COMPANY_NAME_MATCH"
@@ -646,10 +997,14 @@ def build_reference(
         "ticker": reference_ticker,
         "year": int(reporting_year),
         "source": source,
-        "cik": resolve_cik(reference_ticker),
+        # Preserve an explicitly printed CIK when the ticker is not in the local
+        # registry and therefore cannot resolve back to a CIK by itself.
+        "cik": resolve_cik(reference_ticker) or normalised_explicit_cik,
         "verified_company_name": COMPANY_NAMES.get(reference_ticker),
         "company_name": company_name,
         "period_end": identity.get("period_end"),
+        "period_type": identity.get("period_type"),
+        "period_months": identity.get("period_months"),
         "currency": currency,
     }
 

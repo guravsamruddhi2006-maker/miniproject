@@ -6,9 +6,9 @@ Includes connection reuse and 30s lock timeout to prevent SQLite concurrency dea
 import json
 import math
 import sqlite3
-from datetime import datetime, timezone
 from typing import List, Optional, Dict, Any
 from app.core.config import DATABASE_FILE
+from app.core.time_utils import parse_utc_timestamp, utc_now
 from app.models.user import User
 from app.models.audit import FilingAudit, ExtractedMetricModel, AuditLogModel, DocumentModel
 from app.schemas.audit import AuditStatus, MetricStatus
@@ -234,7 +234,7 @@ class UserRepository:
             hashed_password=row["hashed_password"],
             full_name=row["full_name"],
             role=row["role"],
-            created_at=datetime.fromisoformat(row["created_at"]) if isinstance(row["created_at"], str) else row["created_at"],
+            created_at=parse_utc_timestamp(row["created_at"]),
         )
 
     @staticmethod
@@ -252,7 +252,7 @@ class UserRepository:
             hashed_password=row["hashed_password"],
             full_name=row["full_name"],
             role=row["role"],
-            created_at=datetime.fromisoformat(row["created_at"]) if isinstance(row["created_at"], str) else row["created_at"],
+            created_at=parse_utc_timestamp(row["created_at"]),
         )
 
 
@@ -333,7 +333,7 @@ class DocumentRepository:
             file_size=row["file_size"],
             mime_type=row["mime_type"],
             audit_id=row["audit_id"],
-            uploaded_at=datetime.fromisoformat(row["uploaded_at"]) if isinstance(row["uploaded_at"], str) else row["uploaded_at"],
+            uploaded_at=parse_utc_timestamp(row["uploaded_at"]),
             page_count=row["page_count"] if "page_count" in row.keys() else None,
             text_preview=row["text_preview"] if "text_preview" in row.keys() else None,
             identity=identity,
@@ -397,7 +397,7 @@ class AuditLogRepository:
             reviewer_id=reviewer_id,
             reviewer_email=reviewer_email,
             comments=comments,
-            created_at=datetime.now(timezone.utc),
+            created_at=utc_now(),
         )
 
     @staticmethod
@@ -423,7 +423,7 @@ class AuditLogRepository:
                     reviewer_id=r["reviewer_id"],
                     reviewer_email=r["reviewer_email"],
                     comments=r["comments"],
-                    created_at=datetime.fromisoformat(r["created_at"]) if isinstance(r["created_at"], str) else r["created_at"],
+                    created_at=parse_utc_timestamp(r["created_at"]),
                 )
             )
         return logs
@@ -646,8 +646,8 @@ class AuditRepository:
             document_page_count=doc_page_count,
             document_text_preview=doc_text_preview,
             document_identity=doc_identity,
-            created_at=datetime.fromisoformat(audit_row["created_at"]) if isinstance(audit_row["created_at"], str) else audit_row["created_at"],
-            reviewed_at=datetime.fromisoformat(audit_row["reviewed_at"]) if audit_row["reviewed_at"] else None,
+            created_at=parse_utc_timestamp(audit_row["created_at"]),
+            reviewed_at=parse_utc_timestamp(audit_row["reviewed_at"]),
             reviewer_id=audit_row["reviewer_id"],
         )
         for r in metric_rows:
@@ -731,7 +731,7 @@ class AuditRepository:
         metric_dict = {m.name: m for m in existing.metrics}
         conn = get_db_connection()
         cursor = conn.cursor()
-        now = datetime.now(timezone.utc).isoformat()
+        now = utc_now().isoformat()
 
         try:
             if finalised:

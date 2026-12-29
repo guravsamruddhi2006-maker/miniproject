@@ -3,6 +3,7 @@ User Model for SQLite persistence.
 """
 from datetime import datetime
 from typing import Optional
+from app.core.time_utils import ensure_utc, utc_now
 
 
 class User:
@@ -23,7 +24,7 @@ class User:
         self.hashed_password = hashed_password
         self.full_name = full_name
         self.role = role
-        self.created_at = created_at or datetime.utcnow()
+        self.created_at = ensure_utc(created_at) if created_at is not None else utc_now()
 
     def to_dict(self):
         return {

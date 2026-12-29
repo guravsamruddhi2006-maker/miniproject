@@ -4,6 +4,7 @@ immutable audit logs, and SEC XBRL ground-truth verification.
 """
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from app.api.deps import get_current_user, has_min_role
 from app.database import AuditRepository, AuditLogRepository
@@ -113,7 +114,12 @@ async def upload_pdf_audit(
 
     file_bytes = await file.read()
     try:
-        audit = process_pdf_document_audit(
+        # PDF parsing, SQLite writes, and SEC reconciliation are synchronous
+        # and can take tens of seconds. Running them in the threadpool keeps
+        # the event loop accepting and answering requests; blocking it on
+        # Windows can also abort pending Proactor accepts (WinError 64).
+        audit = await run_in_threadpool(
+            process_pdf_document_audit,
             user_id=current_user.id,
             file_bytes=file_bytes,
             filename=file.filename,
@@ -212,6 +218,8 @@ def get_xbrl_reconciliation(audit_id: int, current_user: User = Depends(get_curr
             "verified_company_name": identity.get("reference_company"),
             "company_name": identity.get("company_name"),
             "period_end": identity.get("period_end"),
+            "period_type": identity.get("period_type"),
+            "period_months": identity.get("period_months"),
             "currency": identity.get("currency"),
         }
         report = reconcile_metrics_with_xbrl(
@@ -329,6 +337,8 @@ def _build_review_sec_context(audit: FilingAudit) -> dict:
                 "verified_company_name": identity.get("reference_company"),
                 "company_name": identity.get("company_name"),
                 "period_end": identity.get("period_end"),
+                "period_type": identity.get("period_type"),
+                "period_months": identity.get("period_months"),
                 "currency": identity.get("currency"),
             }
             report = reconcile_metrics_with_xbrl(
